@@ -1,3 +1,4 @@
+import { classifyU1Filament } from '../utils/u1FilamentState';
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type ReactNode } from 'react';
 import {
   DndContext,
@@ -623,38 +624,6 @@ function reportedNozzleTemperatures(temperatures: PrinterTemperatureMap) {
       };
     })
     .filter((entry): entry is { index: number; label: string; temperature: number; target: number | null; heating: boolean } => entry !== null);
-}
-
-function snapmakerU1LoadState(tray: import('../api/client').AMSTray | undefined | null) {
-  if (!tray) return null;
-  const channelState = String(tray.channel_state || '').toLowerCase();
-  const actionState = String(tray.channel_action_state || '').toLowerCase();
-  if (tray.loaded_to_extruder || channelState === 'load_finish' || actionState === 'load_finish') {
-    return {
-      label: 'In extruder',
-      className: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
-      title: 'Filament is loaded through the feeder into the extruder',
-    };
-  }
-  if (channelState === 'preload_finish' || actionState === 'preload_finish' || tray.loaded_to_feeder) {
-    return {
-      label: 'Preloaded',
-      className: 'bg-sky-500/15 text-sky-300 border-sky-400/30',
-      title: 'Filament is loaded into the feeder, not into the extruder',
-    };
-  }
-  if (tray.filament_detected) {
-    return {
-      label: 'Detected',
-      className: 'bg-bambu-green/15 text-bambu-green border-bambu-green/30',
-      title: 'Filament is detected in this feeder channel',
-    };
-  }
-  return {
-    label: 'Empty',
-    className: 'bg-bambu-dark-secondary text-bambu-gray border-bambu-dark-tertiary',
-    title: 'No filament detected in this feeder channel',
-  };
 }
 
 // Per-slot hover card for nozzle rack
@@ -4395,8 +4364,8 @@ function PrinterCard({
             <SortablePrinterCardSection layoutEditing={layoutEditing} id="filaments" title={t('printers.filaments')} order={getCardSectionOrder('filaments')}>
             {(amsData?.length > 0 || status.vt_tray.length > 0) && viewMode === 'expanded' && (() => {
               // Separate regular AMS (4-tray) from HT AMS (1-tray)
-              const regularAms = amsData.filter(ams => ams.tray.length > 1);
-              const htAms = amsData.filter(ams => ams.tray.length === 1);
+              const regularAms = amsData.filter(ams => ams.module_type === 'snapmaker_u1' || ams.tray.length > 1);
+              const htAms = amsData.filter(ams => ams.module_type !== 'snapmaker_u1' && ams.tray.length === 1);
               const isDualNozzle = printer.nozzle_count === 2 || status?.temperatures?.nozzle_2 !== undefined;
 
               return (
@@ -4425,7 +4394,7 @@ function PrinterCard({
                         const amsDisplayLabel = isSnapmakerU1Unit ? 'Spools' : (isK2CfsLikeUnit ? `CFS T${ams.id + 1}` : (ams.name || getAmsLabel(ams.id, ams.tray.length)));
 
                         return (
-                          <div key={ams.id} className="p-2.5 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary/30">
+                          <div key={ams.id} className={`p-2.5 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary/30 ${isSnapmakerU1Unit ? 'col-span-2' : ''}`}>
                             {/* Header: Label + Stats (no icon) */}
                             <div className="flex items-center justify-between mb-2">
                               <div className="flex items-center gap-1.5">
@@ -4555,17 +4524,20 @@ function PrinterCard({
                               {[0, 1, 2, 3].map((slotIdx) => {
                                 // Find tray data for this slot (may be undefined if data incomplete)
                                 // Use array index if available, as tray.id may not always be set
-                                const tray = ams.tray[slotIdx] || ams.tray.find(t => t.id === slotIdx);
+                                const tray = isSnapmakerU1Unit
+                                  ? ams.tray.find(t => t.id === slotIdx)
+                                  : ams.tray[slotIdx] || ams.tray.find(t => t.id === slotIdx);
                                 const isCfsUnit = ams.module_type === 'cfs' || isK2CfsLikeUnit;
                                 const isSlotAssignmentOnlyUnit = isCfsUnit || isSnapmakerU1Unit;
-                                const snapmakerLoadState = isSnapmakerU1Unit ? snapmakerU1LoadState(tray) : null;
+                                const u1 = isSnapmakerU1Unit ? classifyU1Filament(tray, status?.connected === true) : null;
+                                const showLoadedMetadata = !u1 || u1.present;
                                 const hasFillLevel = tray?.tray_type && tray.remain >= 0;
-                                const isEmpty = !tray?.tray_type;
-                                const emptyKind = getEmptySlotKind(tray);
+                                const isEmpty = !showLoadedMetadata || !tray?.tray_type;
+                                const emptyKind = getEmptySlotKind(showLoadedMetadata ? tray : undefined);
                                 // Check if this is the currently loaded tray
                                 // Global tray ID = ams.id * 4 + slot index (for standard AMS)
                                 const globalTrayId = ams.id * 4 + slotIdx;
-                                const isActive = isSnapmakerU1Unit ? tray?.active === true : effectiveTrayNow === globalTrayId;
+                                const isActive = u1 ? u1.presence === 'loaded' && tray?.active === true : effectiveTrayNow === globalTrayId;
                                 // Get cloud preset info if available
                                 const cloudInfo = tray?.tray_info_idx ? filamentInfo?.[tray.tray_info_idx] : null;
                                 // Get saved slot preset mapping (for user-configured slots)
@@ -4603,13 +4575,17 @@ function PrinterCard({
                                   isCfsUnit,
                                 });
 
-                                const effectiveFill = nativeSpoolman ? (tray.remain >= 0 ? tray.remain : null) : fallbackFill;
+                                const inventoryFillLevel = nativeSpoolman && tray.remain >= 0 ? tray.remain : null;
+                                const effectiveFill = u1 ? (u1.present ? inventoryFillLevel : null) : fallbackFill;
                                 const fillSource = nativeSpoolman ? 'spoolman' as const : fallbackSource;
+                                const showFillBar = effectiveFill !== null && effectiveFill >= 0 && !isEmpty && !!tray;
 
                                 // Build filament data for hover card
-                                const filamentData = tray?.tray_type ? {
+                                const filamentData = tray && ((showLoadedMetadata && tray.tray_type) || u1?.spoolId != null) ? {
+                                  physicalAssignmentKnown: u1?.assignmentKnown,
+                                  statusLabel: u1 ? [u1.label, u1.assignmentLabel].filter(Boolean).join(' · ') : undefined,
                                   vendor: (nativeSpoolman && tray.spoolman_vendor) || (!isCfsUnit && isBambuLabSpool(tray) ? 'Bambu Lab' : 'Generic'),
-                                  remainingWeightGrams: nativeSpoolman ? tray.remaining_weight ?? null : undefined,
+                                  remainingWeightGrams: nativeSpoolman && (u1?.present || u1?.retained) ? tray.remaining_weight ?? null : undefined,
                                   // Spoolman spool name wins over cloud lookup so a slot bound to
                                   // a Spoolman spool shows that spool's preset name (e.g. "Devil
                                   // Design PLA") instead of whatever the printer's filament_id
@@ -4619,11 +4595,11 @@ function PrinterCard({
                                   // the hover card shows "Devil Design PLA Basic" rather than the
                                   // vendor-less form. Strip the "@<printer>..." suffix that
                                   // BambuStudio appends to user-preset names.
-                                  profile: nativeSpoolman ? (tray.spoolman_filament_name || tray.tray_sub_brands || tray.tray_type) : slotPreset?.preset_name || (slotSpoolForFill ? [slotSpoolForFill.brand, slotSpoolForFill.slicer_filament_name?.split('@')[0].trim() || slotSpoolForFill.material].filter(Boolean).join(' ').trim() : null) || inventoryAssignment?.spool?.slicer_filament_name || cloudInfo?.name || tray.tray_sub_brands || tray.tray_type,
-                                  colorName: getColorName(tray.tray_color || ''),
-                                  colorHex: tray.tray_color || null,
+                                  profile: u1 ? (u1.present || u1.retained ? tray.spoolman_filament_name || tray.tray_sub_brands || tray.tray_type || 'Filament unknown' : 'Spool details') : slotPreset?.preset_name || (slotSpoolForFill ? [slotSpoolForFill.brand, slotSpoolForFill.slicer_filament_name?.split('@')[0].trim() || slotSpoolForFill.material].filter(Boolean).join(' ').trim() : null) || inventoryAssignment?.spool?.slicer_filament_name || cloudInfo?.name || tray.tray_sub_brands || tray.tray_type || '',
+                                  colorName: showLoadedMetadata ? getColorName(tray.tray_color || '') : '',
+                                  colorHex: showLoadedMetadata ? tray.tray_color || null : null,
                                   kFactor: formatKValue(tray.k),
-                                  fillLevel: effectiveFill,
+                                  fillLevel: u1?.retained ? inventoryFillLevel : effectiveFill,
                                   trayUuid: tray.tray_uuid || null,
                                   firmwareManagedSpool: isSnapmakerU1Unit,
                                   physicalSpoolId: isSnapmakerU1Unit ? tray.spoolman_spool_id ?? null : null,
@@ -4638,52 +4614,48 @@ function PrinterCard({
                                 // Slot visual content (goes inside hover card)
                                 const slotVisual = (
                                   <div
-                                    className={`bg-bambu-dark-tertiary rounded p-1 text-center ${isEmpty && !snapmakerLoadState ? 'opacity-50' : ''} ${isActive ? 'ring-2 ring-bambu-green ring-offset-1 ring-offset-bambu-dark' : ''} ${tray?.loaded_to_extruder ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-bambu-dark' : ''}`}
+                                    className={`bg-bambu-dark-tertiary rounded p-1 text-center ${isSnapmakerU1Unit ? 'flex-1' : ''} ${isEmpty && !u1 ? 'opacity-50' : ''} ${isActive ? 'ring-2 ring-bambu-green ring-offset-1 ring-offset-bambu-dark' : ''} ${(u1 ? u1.presence === 'loaded' : tray?.loaded_to_extruder) ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-bambu-dark' : ''}`}
                                   >
                                     {/* Filament color circle with 1-based slot number centered inside */}
                                     <FilamentSlotCircle
-                                      trayColor={tray?.tray_color}
-                                      trayType={tray?.tray_type}
+                                      trayColor={showLoadedMetadata ? tray?.tray_color : undefined}
+                                      trayType={showLoadedMetadata ? tray?.tray_type : undefined}
                                       isEmpty={isEmpty}
                                       emptyKind={emptyKind}
                                       slotNumber={slotIdx + 1}
                                     />
-                                    <div className="text-[9px] text-white font-bold truncate">
-                                      {tray?.tray_type || t('ams.slotEmpty')}
-                                    </div>
-                                    {isSnapmakerU1Unit && (
+                                    {showLoadedMetadata && (
+                                      <div className="text-[9px] text-white font-bold truncate">{tray?.tray_type || (u1 ? 'Material unknown' : t('ams.slotEmpty'))}</div>
+                                    )}
+                                    {u1?.present && nativeSpoolman && (
                                       <div className="text-[9px] text-bambu-gray tabular-nums" data-testid={`u1-weight-${slotIdx}`}
-                                        title={[tray?.spoolman_vendor, tray?.spoolman_filament_name].filter(Boolean).join(' · ')}>
-                                        {tray?.remaining_weight != null && Number.isFinite(tray.remaining_weight)
+                                        title={[tray.spoolman_vendor, tray.spoolman_filament_name].filter(Boolean).join(' · ')}>
+                                        {tray.remaining_weight != null && Number.isFinite(tray.remaining_weight)
                                           ? `${Math.round(tray.remaining_weight * 10) / 10} g` : '—'}
                                       </div>
                                     )}
-                                    {snapmakerLoadState && (
-                                      <div
-                                        className={`mt-1 px-1 py-0.5 rounded border text-[8px] font-semibold leading-none truncate ${snapmakerLoadState.className}`}
-                                        title={snapmakerLoadState.title}
-                                      >
-                                        {snapmakerLoadState.label}
+                                    {u1 && (
+                                      <div className={`mt-1 text-[9px] font-semibold ${u1.present ? 'text-amber-800 dark:text-amber-300' : 'text-bambu-gray'}`}>
+                                        {u1.label}
+                                        {u1.assignmentLabel && (!u1.present || !u1.spoolId) && (
+                                          <div className="font-normal text-bambu-gray">{u1.assignmentLabel}</div>
+                                        )}
                                       </div>
                                     )}
-                                    {/* Fill bar */}
-                                    <div className="mt-1 h-1.5 bg-black/30 rounded-full overflow-hidden">
-                                      {effectiveFill !== null && effectiveFill >= 0 && !isEmpty && tray && (
-                                        <div
-                                          className="h-full rounded-full transition-all"
-                                          style={{
-                                            width: `${effectiveFill}%`,
-                                            backgroundColor: getFillBarColor(effectiveFill),
-                                          }}
-                                        />
-                                      )}
-                                    </div>
+                                    {(!u1 || showFillBar) && (
+                                      <div className="mt-1 h-1.5 bg-black/30 rounded-full overflow-hidden">
+                                        {showFillBar && (
+                                          <div className="h-full rounded-full transition-all"
+                                            style={{ width: `${effectiveFill}%`, backgroundColor: getFillBarColor(effectiveFill) }} />
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                 );
 
                                 // Wrapper with menu button, dropdown, and loading overlay (outside hover card)
                                 return (
-                                  <div key={slotIdx} className="relative group">
+                                  <div key={slotIdx} className={`relative group ${isSnapmakerU1Unit ? 'flex flex-col' : ''}`}>
                                     {/* Loading overlay during RFID re-read */}
                                     {isRefreshing && (
                                       <div className="absolute inset-0 bg-bambu-dark-tertiary/80 rounded flex items-center justify-center z-20">
@@ -4797,13 +4769,14 @@ function PrinterCard({
                                     {/* Hover card wraps only the visual content */}
                                     {filamentData ? (
                                       <FilamentHoverCard
+                                        className={isSnapmakerU1Unit ? 'flex flex-1 flex-col' : undefined}
                                         data={filamentData}
                                         spoolman={{
                                           enabled: spoolmanEnabled,
                                           // #1457: slot assignment is the user's most explicit action — it must
                                           // outrank the tag-link, which can be stale when a non-RFID slot's
                                           // fallback tag is still attached to a previous spool in Spoolman.
-                                          linkedSpoolId: isSnapmakerU1Unit ? tray.spoolman_spool_id : slotAssignmentForFill?.spoolman_spool_id
+                                          linkedSpoolId: isSnapmakerU1Unit ? tray?.spoolman_spool_id : slotAssignmentForFill?.spoolman_spool_id
                                             ?? (trayTag ? linkedSpools?.[trayTag]?.id : undefined),
                                           spoolmanUrl,
                                           syncMode: spoolmanSyncMode,
@@ -4899,6 +4872,7 @@ function PrinterCard({
                                       </FilamentHoverCard>
                                     ) : (
                                       <EmptySlotHoverCard
+                                        className={isSnapmakerU1Unit ? 'flex flex-1 flex-col' : undefined}
                                         kind={emptyKind ?? undefined}
                                         configureSlot={{
                                           enabled: hasPermission('printers:control') && !isCfsUnit,

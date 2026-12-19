@@ -1,3 +1,4 @@
+import { classifyU1Filament } from '../utils/u1FilamentState';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueries, useQuery } from '@tanstack/react-query';
@@ -411,6 +412,8 @@ function PrinterCard({ item, loadedFilament, theme }: { item: MonitorPrinter; lo
 }
 
 interface CompactFilament {
+  statusLabel?: string;
+  muted?: boolean;
   slot: string;
   name: string;
   color: string | null;
@@ -426,7 +429,28 @@ interface CompactFilament {
 
 function getCompactFilaments(item: MonitorPrinter, loadedFilament: ResolvedLoadedFilamentInfo | null, localAssignments: SpoolAssignment[], spoolmanAssignments: SpoolmanSlotAssignmentLike[], spoolmanSpools: InventorySpool[]): CompactFilament[] {
   const slots = (item.status?.ams ?? []).flatMap((unit) => (unit.tray ?? []).map((tray) => ({ unit, tray })));
-  const filaments = slots.flatMap(({ unit, tray }) => {
+  const filaments = slots.flatMap(({ unit, tray }): CompactFilament[] => {
+    if (unit.module_type === 'snapmaker_u1') {
+      const u1 = classifyU1Filament(tray, item.status?.connected === true);
+      const showInventory = u1.assignmentKnown && u1.spoolId !== null && (u1.present || u1.retained);
+      const spool = showInventory ? spoolmanSpools.find((candidate) => candidate.id === u1.spoolId) : undefined;
+      return [{
+        slot: `E${tray.id}`,
+        name: u1.present || u1.retained
+          ? spool ? spoolLabel(spool) : tray.spoolman_filament_name || tray.tray_type || 'Material unknown' : '',
+        statusLabel: [u1.label, u1.assignmentLabel].filter(Boolean).join(' · '),
+        muted: !u1.present,
+        color: u1.present ? tray.tray_color : null,
+        remainingGrams: showInventory ? tray.remaining_weight ?? (spool && spool.spoolman_remaining_known !== false ? Math.max(0, spool.label_weight - spool.weight_used) : null) : null,
+        remainingPct: showInventory && tray.remain >= 0 ? tray.remain : spool ? spoolRemainingPct(spool) : null,
+        spoolId: null,
+        active: u1.presence === 'loaded' && (tray.active === true || item.status?.tray_now === tray.id),
+        manufacturer: showInventory ? tray.spoolman_vendor ?? null : null,
+        material: u1.present ? tray.tray_type : null,
+        filamentName: showInventory ? tray.spoolman_filament_name ?? null : null,
+        colorName: null,
+      }];
+    }
     const assignedId = spoolmanAssignments.find((assignment) => assignment.printer_id === item.printer.id && assignment.ams_id === unit.id && assignment.tray_id === tray.id)?.spoolman_spool_id ?? tray.spoolman_spool_id;
     const spool = spoolmanSpools.find((candidate) => candidate.id === assignedId)
       ?? localAssignments.find((assignment) => assignment.printer_id === item.printer.id && assignment.ams_id === unit.id && assignment.tray_id === tray.id)?.spool;
@@ -514,6 +538,7 @@ function CompactPrinterDetail({ item, filaments, theme, onClose }: { item: Monit
     { label: 'Chamber', current: temperatures?.chamber, target: temperatures?.chamber_target, color: 'text-amber-400' },
   ].filter((row) => row.current != null || row.target != null);
   const warnings = status?.hms_errors ?? [];
+  const slotHeading = filaments.some((filament) => filament.statusLabel) ? 'Filament slots' : 'Loaded filament slots';
   const extraStatus = [
     status?.wired_network ? 'Ethernet connected' : status?.wifi_signal != null ? `Wi-Fi ${status.wifi_signal} dBm` : null,
     status?.door_open ? 'Door open' : null,
@@ -527,7 +552,7 @@ function CompactPrinterDetail({ item, filaments, theme, onClose }: { item: Monit
         {(warnings.length > 0 || status?.door_open || status?.connected === false) && <section className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2" aria-label="Printer warnings"><h3 className="flex items-center gap-2 text-sm font-bold text-amber-300"><AlertTriangle className="h-4 w-4" />Warnings</h3><div className="mt-1 flex flex-wrap gap-2 text-xs text-amber-200">{status?.connected === false && <span>Printer disconnected</span>}{status?.door_open && <span>Door open</span>}{warnings.map((warning, index) => <span key={`${warning.code}-${index}`}>Printer alert {warning.code} · severity {warning.severity}</span>)}</div></section>}
         {activePrint && <section className={`rounded-lg border p-3 ${theme.panelSoft}`} aria-label="Current print"><h3 className={`mb-1 flex items-center gap-2 text-xs font-bold uppercase ${theme.muted}`}><PrinterIcon className="h-4 w-4" />Current print</h3><div className={`break-words text-sm font-semibold [overflow-wrap:anywhere] ${theme.text}`}>{getJobName(item) || 'Active print'}</div><div className="mt-2 flex items-center justify-between text-sm"><span className={theme.muted}>Progress</span><strong>{progress === null ? '—' : `${progress}%`}</strong></div><div className="mt-1 h-2 overflow-hidden rounded-full bg-bambu-dark-tertiary"><div className="h-full rounded-full bg-gradient-to-r from-bambu-green-light to-bambu-green" style={{ width: `${progress ?? 0}%` }} /></div><div className={`mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs ${theme.muted}`}><span className="flex items-center gap-1"><Clock3 className="h-4 w-4" />ETA {formatEta(status?.remaining_time)}</span><span>{formatDuration(status?.remaining_time)} remaining</span>{(status?.layer_num != null || status?.total_layers != null) && <span className="flex items-center gap-1"><Layers className="h-4 w-4" />Layer {status?.layer_num ?? '—'} / {status?.total_layers ?? '—'}</span>}</div></section>}
         {temperatureRows.length > 0 && <section aria-label="Temperatures"><h3 className={`mb-2 flex items-center gap-2 text-sm font-bold ${theme.text}`}><Thermometer className="h-4 w-4" />Temperatures</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-3">{temperatureRows.map((row) => <div key={row.label} className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${theme.panelSoft}`}><Thermometer className={`h-5 w-5 ${row.color}`} /><div><div className={`text-xs ${theme.muted}`}>{row.label}</div><div className={`text-sm font-bold ${theme.text}`}>{row.current == null ? '—' : `${Math.round(row.current)}°C`}{row.target != null && <span className={`ml-1 text-xs font-normal ${theme.muted}`}>/ {Math.round(row.target)}°C target</span>}</div></div></div>)}</div></section>}
-        {filaments.length > 0 && <section aria-label="Loaded filament slots"><h3 className={`mb-2 flex items-center gap-2 text-sm font-bold ${theme.text}`}><PackageOpen className="h-4 w-4" />Loaded filament slots · {filaments.length}</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-2">{filaments.map((filament, index) => <div key={`${filament.slot}-${index}`} className={`flex min-w-0 items-center gap-2 rounded-lg border p-2 ${theme.panelSoft}`}><span className={`h-10 w-10 shrink-0 rounded-lg border ${theme.divider}`} style={{ backgroundColor: normalizeSpoolColor(filament.color) || 'var(--bg-tertiary)' }} /><div className="min-w-0 flex-1"><div className={`flex flex-wrap items-center gap-1 text-xs font-semibold ${theme.text}`}>{filament.slot}{filament.active && <span className="rounded bg-bambu-green/20 px-1.5 py-0.5 text-[0.65rem] text-bambu-green-light">ACTIVE</span>}</div><div className={`break-words text-xs [overflow-wrap:anywhere] ${theme.text}`}>{filament.name}</div>{filament.spoolId != null && <div className={`text-[0.65rem] ${theme.muted}`}>Spool #{filament.spoolId}</div>}</div><div className={`shrink-0 text-right text-xs font-bold ${theme.text}`}>{filament.remainingGrams === null ? '—' : `${Math.round(filament.remainingGrams)} g`}<div className={theme.muted}>{filament.remainingPct === null ? '—' : `${filament.remainingPct}%`}</div></div></div>)}</div></section>}
+        {filaments.length > 0 && <section aria-label={slotHeading}><h3 className={`mb-2 flex items-center gap-2 text-sm font-bold ${theme.text}`}><PackageOpen className="h-4 w-4" />{slotHeading} · {filaments.length}</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-2">{filaments.map((filament, index) => <div key={`${filament.slot}-${index}`} className={`flex min-w-0 items-center gap-2 rounded-lg border p-2 ${theme.panelSoft}`}><span className={`h-10 w-10 shrink-0 rounded-lg border ${theme.divider}`} style={{ backgroundColor: normalizeSpoolColor(filament.color) || 'var(--bg-tertiary)' }} /><div className="min-w-0 flex-1"><div className={`flex flex-wrap items-center gap-1 text-xs font-semibold ${theme.text}`}>{filament.slot}{filament.active && <span className="rounded bg-bambu-green/20 px-1.5 py-0.5 text-[0.65rem] text-bambu-green-light">ACTIVE</span>}</div><div className={`break-words text-xs [overflow-wrap:anywhere] ${filament.muted ? theme.muted : theme.text}`}>{filament.name}</div>{filament.statusLabel && <div className={`text-xs ${theme.muted}`}>{filament.statusLabel}</div>}{filament.spoolId != null && <div className={`text-[0.65rem] ${theme.muted}`}>Spool #{filament.spoolId}</div>}</div>{(!filament.statusLabel || filament.remainingGrams !== null || filament.remainingPct !== null) && <div className={`shrink-0 text-right text-xs font-bold ${filament.muted ? theme.muted : theme.text}`}>{filament.remainingGrams === null ? '—' : `${Math.round(filament.remainingGrams)} g`}<div className={theme.muted}>{filament.remainingPct === null ? '—' : `${filament.remainingPct}%`}</div></div>}</div>)}</div></section>}
         {extraStatus.length > 0 && <section aria-label="Additional status"><h3 className={`mb-2 flex items-center gap-2 text-sm font-bold ${theme.text}`}><Server className="h-4 w-4" />Additional status</h3><div className={`flex flex-wrap gap-2 text-xs ${theme.muted}`}>{extraStatus.map((detail) => <span key={detail} className={`rounded-lg border px-2 py-1.5 ${theme.panelSoft}`}>{detail}</span>)}</div></section>}
       </div>
     </div>

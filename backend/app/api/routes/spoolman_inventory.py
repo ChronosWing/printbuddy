@@ -1582,7 +1582,9 @@ class ConfirmedSpoolAssignment(BaseModel):
     replacement_acknowledged: bool = False
 
 
-def _confirmed_slot(printer: Printer, state, client, ams_id: int, tray_id: int, local: dict) -> dict:
+def _confirmed_slot(
+    printer: Printer, state, client, ams_id: int, tray_id: int, local: dict, *, requested_spool_id: int | None = None
+) -> dict:
     """Describe one reported destination; unknown occupancy fails closed."""
     reason = None
     physical_id = None
@@ -1615,8 +1617,12 @@ def _confirmed_slot(printer: Printer, state, client, ams_id: int, tray_id: int, 
         physical_id = tray.get("spoolman_spool_id")
         if physical_id is not None and (type(physical_id) is not int or physical_id <= 0):
             reason = "U1 reported an invalid physical spool ID"
-        elif physical_id is None and tray.get("filament_detected") is True:
-            reason = "Filament is loaded but its physical spool ID is unknown"
+        elif reason is None and (physical_id is None or physical_id != requested_spool_id):
+            presence = tray.get("u1_presence")
+            if presence not in {"loaded", "preloaded", "detected", "absent"}:
+                reason = "U1 filament occupancy is uncertain"
+            elif physical_id is None and presence != "absent":
+                reason = "Filament is loaded but its physical spool ID is unknown"
     else:
         physical_id = local.get((printer.id, ams_id, tray_id))
         if physical_id is None and tray.get("state") not in (9, 10):
@@ -1632,12 +1638,22 @@ def _confirmed_slot(printer: Printer, state, client, ams_id: int, tray_id: int, 
         if tray else [],
         default=str,
     )
+    if is_u1 and tray:
+        fingerprint = json.dumps([fingerprint, tray.get("u1_presence"), tray.get("u1_assignment_known")])
     return {
         "ams_id": ams_id, "tray_id": tray_id,
         "label": f"T{tray_id}" if is_u1 else f"External slot {tray_id}" if ams_id == 255 else f"AMS {ams_id} · slot {tray_id}",
         "current_spool_id": physical_id,
         "fingerprint": fingerprint,
         "replacement_required": physical_id is not None,
+        **(
+            {
+                "u1_presence": tray.get("u1_presence"),
+                "u1_assignment_known": unit.get("native_spoolman_snapshot_complete") is True,
+            }
+            if is_u1 and tray
+            else {}
+        ),
         "color": tray.get("tray_color") if tray else None,
         "material": tray.get("tray_type") if tray else None,
         "filament_name": tray.get("filament_name") if tray else None,
@@ -1699,7 +1715,10 @@ async def confirm_spool_assignment(
         printer_client = printer_manager.get_client(body.printer_id)
         local_rows = await db.execute(select(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.printer_id == body.printer_id))
         local = {(row.printer_id, row.ams_id, row.tray_id): row.spoolman_spool_id for row in local_rows.scalars()}
-        slot = _confirmed_slot(printer, state, printer_client, body.ams_id, body.tray_id, local)
+        slot = _confirmed_slot(
+            printer, state, printer_client, body.ams_id, body.tray_id, local,
+            requested_spool_id=body.spoolman_spool_id,
+        )
         if not slot["available"]:
             raise HTTPException(409, slot["reason"])
         if slot["current_spool_id"] != body.expected_spool_id:

@@ -284,7 +284,11 @@ describe('PrintFarmMonitorPage', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
     server.use(
       http.get('/api/v1/printers/', () => HttpResponse.json([{ ...printers[0], name: 'Fixture U1', provider: 'moonraker', model: 'Snapmaker U1' }])),
-      http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ ...statusFor(1), name: 'Fixture U1', tray_now: 1, ams: [{ id: 0, name: 'U1 toolheads', module_type: 'snapmaker_u1', tray: [{ id: 1, tray_type: 'PLA', tray_color: '73518CFF', spoolman_spool_id: 202, active: true }] }] })),
+      http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ ...statusFor(1), name: 'Fixture U1', tray_now: 1, ams: [{ id: 0, name: 'U1 toolheads', module_type: 'snapmaker_u1', tray: [{ id: 1, tray_type: 'PLA', tray_color: '73518CFF', spoolman_spool_id: 202, active: true, u1_presence: 'loaded' },
+        { id: 0, tray_type: 'Stale ABS', tray_color: '#ff0000', remaining_weight: 25.6, remain: 3, u1_presence: 'absent', u1_assignment_known: true },
+        { id: 2, tray_type: 'PETG', spoolman_spool_id: 203, remaining_weight: 25.6, remain: 3, u1_presence: 'absent', u1_assignment_known: true },
+        { id: 3, tray_type: 'Stale TPU', u1_presence: 'unknown', u1_assignment_known: true },
+      ] }] })),
       http.get('/api/v1/settings/spoolman', () => HttpResponse.json({ spoolman_enabled: 'true', spoolman_url: 'http://fixture.invalid' })),
       http.get('/api/v1/spoolman/inventory/spools', () => HttpResponse.json([{ id: 202, brand: 'Panchroma', material: 'PLA', subtype: 'Matte Foggy Purple', color_name: 'Matte Foggy Purple', color_name_is_synthesized: true, rgba: '73518CFF', label_weight: 1000, weight_used: 940, archived_at: null }])),
       http.get('/api/v1/spoolman/inventory/slot-assignments/all', () => HttpResponse.json([{ printer_id: 1, ams_id: 0, tray_id: 1, spoolman_spool_id: 202 }])),
@@ -294,9 +298,13 @@ describe('PrintFarmMonitorPage', () => {
     const detail = screen.getByRole('dialog', { name: 'Fixture U1 details' });
     expect(detail).toHaveTextContent('Panchroma PLA Matte Foggy Purple');
     expect(detail).not.toHaveTextContent('Matte Foggy Purple Matte Foggy Purple');
-    expect(detail).toHaveTextContent('Spool #202');
+    expect(detail).toHaveTextContent('Assigned spool #202');
     expect(detail).toHaveTextContent('60 g');
     expect(detail).toHaveTextContent('6%');
+    expect(detail).toHaveTextContent('Unloaded · Assigned spool #203');
+    expect(detail).toHaveTextContent('Empty');
+    expect(detail).toHaveTextContent('Status uncertain');
+    expect(detail).not.toHaveTextContent(/Stale ABS|Stale TPU/);
   });
 
   it('makes every printer reachable in compact TV mode without a fixed eight-printer limit', async () => {

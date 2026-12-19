@@ -1,3 +1,4 @@
+import { classifyU1Filament } from './u1FilamentState';
 /**
  * AMS (Automatic Material System) helper utilities for Bambu Lab printers.
  * These functions handle color normalization, slot labeling, and tray ID calculations
@@ -454,6 +455,27 @@ export function resolveLoadedFilamentInfo({
     if (seen.has(key)) continue;
     seen.add(key);
 
+    if (candidate.ams?.module_type === 'snapmaker_u1') {
+      const tray = candidate.tray;
+      const u1 = classifyU1Filament(tray, status?.connected === true);
+      if (!tray || u1.presence !== 'loaded' ||
+          (tray.active !== true && candidate.globalTrayId !== status?.tray_now)) continue;
+      const spool = u1.assignmentKnown ? spoolmanSpools.find((candidate) => candidate.id === u1.spoolId) : undefined;
+      return {
+        material: spool ? spoolLabel(spool) : trayMaterial(tray, 'Material unknown'),
+        detail: trayLabel(candidate.amsId, candidate.trayId, candidate.ams),
+        color: tray.tray_color ?? spool?.rgba,
+        remainingPct: u1.assignmentKnown && u1.spoolId && tray.remain >= 0
+          ? tray.remain : spool ? spoolRemainingPct(spool) : null,
+        source: spool ? 'spoolman' : 'telemetry',
+        amsId: candidate.amsId,
+        trayId: candidate.trayId,
+        globalTrayId: candidate.globalTrayId,
+        tray,
+        spool: spool ?? null,
+      };
+    }
+
     const spoolmanAssignment = spoolmanSlotAssignments.find((assignment) => (
       assignment.printer_id === printer.id && assignment.ams_id === candidate.amsId && assignment.tray_id === candidate.trayId
     ));
@@ -509,6 +531,8 @@ export function resolveLoadedFilamentInfo({
       };
     }
   }
+
+  if (status?.ams?.some((unit) => unit.module_type === 'snapmaker_u1')) return null;
 
   const loadedLocalAssignment = getLocalAssignment?.(printer.id, -1, 0)
     ?? localAssignments.find((assignment) => assignment.printer_id === printer.id && assignment.ams_id === -1 && assignment.tray_id === 0);

@@ -33,8 +33,23 @@ checks, two existing ESLint warnings with zero errors and a bundle-size warning.
 These results have not been independently rerun. CI targets pushes and PRs to main/dev
 and manual dispatch. A feature branch push alone does not establish a passing run.
 
-**Hold release.** Phase 6 stages A–G are pending. Migration documentation approved.
-Next, perform the [empty-slot investigation](KNOWN_ISSUES.md) read-only and report before
-implementing. Establish isolation before prioritizing firmware-driven location tests,
-then scanner, native and Bambu writes, touch testing and [release checks](HARDWARE_TEST_PLAN.md).
-Record revision, observed results, remaining risks and next action after each phase.
+## U1 empty-slot correction
+
+The correction follows migration commit b2f46269 on feat/spoolman-location-sync.
+The [investigation and verification](KNOWN_ISSUES.md) cover U1 presence, assignment
+validity, dashboard and monitor presentation, and QR occupancy checks. Physical
+unloading keeps the firmware assignment and location. Display state has no effect
+on inventory deductions. No migration is needed.
+
+Focused validation on 2026-12-19 passed 112 backend tests and 173 frontend tests.
+TypeScript, Ruff lint, ESLint, build and diff checks passed. ESLint and the build
+reported the existing hook and bundle-size warnings. Browser fixtures covered the
+dashboard, retained-assignment popover, compact detail and blocked QR destination
+in light and dark themes. Compact captures used 1024 × 600. Visual review approved
+the correction with one final adjustment. All four U1 dashboard slot cards now
+stretch to the same height while retaining their existing grid and styling.
+Seven focused U1 dashboard tests passed after the adjustment.
+
+**Hold release.** Phase 6 stages A–G are pending. Compare sanitized physical unload reports against the fixture
+results after establishing isolation. Follow the [hardware plan](HARDWARE_TEST_PLAN.md)
+before validating live location sync, scanner, assignments and touchscreen.

@@ -312,6 +312,9 @@ class AMSTray(BaseModel):
     loaded_to_feeder: bool | None = None
     loaded_to_extruder: bool | None = None
     filament_detected: bool | None = None
+    u1_presence: str | None = None
+    u1_filament_detected: bool | None = None
+    u1_assignment_known: bool | None = None
     channel_state: str | None = None
     channel_action_state: str | None = None
     channel_error: str | None = None

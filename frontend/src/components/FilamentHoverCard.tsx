@@ -8,6 +8,7 @@ import { isLightColor } from '../utils/colors';
 
 interface FilamentData {
   vendor: string;
+  statusLabel?: string;
   remainingWeightGrams?: number | null;
   profile: string;
   colorName: string;
@@ -17,6 +18,7 @@ interface FilamentData {
   trayUuid?: string | null; // Bambu Lab spool UUID for Spoolman linking
   firmwareManagedSpool?: boolean;
   physicalSpoolId?: number | null;
+  physicalAssignmentKnown?: boolean;
   tagUid?: string | null; // Generic NFC tag UID fallback for linking
   fillSource?: 'ams' | 'spoolman' | 'inventory'; // Source of fill level data
 }
@@ -244,6 +246,7 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
 
             {/* Details section */}
             <div className="p-3 space-y-2.5">
+              {data.statusLabel && <div className="text-xs text-bambu-gray">{data.statusLabel}</div>}
               {/* Profile name */}
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase tracking-wider text-bambu-gray font-medium">
@@ -300,7 +303,7 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
                   {data.firmwareManagedSpool && (
                     <>
                       <div className="text-[10px] text-bambu-gray-light">Managed by U1 firmware · change assignments in the U1 Filament Manager</div>
-                      <div className="flex items-center justify-between text-[10px]"><span className="uppercase tracking-wider text-bambu-gray">Physical Spool ID</span><span className="font-mono text-white">{data.physicalSpoolId ? `#${data.physicalSpoolId}` : 'Unassigned'}</span></div>
+                      <div className="flex items-center justify-between text-[10px]"><span className="uppercase tracking-wider text-bambu-gray">Physical Spool ID</span><span className="font-mono text-white">{data.physicalSpoolId ? `#${data.physicalSpoolId}` : data.physicalAssignmentKnown === false ? 'Unknown' : 'Unassigned'}</span></div>
                     </>
                   )}
                   {/* Tray UUID with copy button */}

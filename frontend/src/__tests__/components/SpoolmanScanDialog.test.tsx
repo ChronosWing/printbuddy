@@ -53,7 +53,7 @@ describe('Spoolman scan dialog', () => {
     let submissions = 0;
     server.use(
       http.get('/api/v1/spoolman/inventory/spools/123', () => HttpResponse.json(spool)),
-      http.get('/api/v1/spoolman/inventory/confirmed-assignments/preview', () => HttpResponse.json({ printers: [{ printer_id: 7, name: 'Printer A', slots: [{ ams_id: 0, tray_id: 2, label: 'T2', current_spool_id: 44, fingerprint: 'slot-44', replacement_required: true, available: true, reason: null, mechanism: 'u1_native' }, { ams_id: 0, tray_id: 3, label: 'T3', current_spool_id: null, fingerprint: 'slot-empty', replacement_required: false, available: true, reason: null, mechanism: 'u1_native' }] }] })),
+      http.get('/api/v1/spoolman/inventory/confirmed-assignments/preview', () => HttpResponse.json({ printers: [{ printer_id: 7, name: 'Printer A', slots: [{ ams_id: 0, tray_id: 2, label: 'T2', u1_presence: 'absent', u1_assignment_known: true, current_spool_id: 44, fingerprint: 'slot-44', replacement_required: true, available: true, reason: null, mechanism: 'u1_native' }, { ams_id: 0, tray_id: 3, label: 'T3', u1_presence: 'absent', u1_assignment_known: true, current_spool_id: null, fingerprint: 'slot-empty', replacement_required: false, available: true, reason: null, mechanism: 'u1_native' }] }] })),
       http.post('/api/v1/spoolman/inventory/confirmed-assignments', async () => { submissions++; return HttpResponse.json({ outcome: 'success', printer_side: 'verified', printbuddy: 'firmware_mirror', location: 'synchronized' }); }),
     );
     render(<SpoolmanScanDialog onClose={vi.fn()} assignments={[]} />);
@@ -62,7 +62,7 @@ describe('Spoolman scan dialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Assign to Printer' }));
     await screen.findByRole('option', { name: 'Printer A' });
     fireEvent.change(screen.getByRole('combobox', { name: 'Printer' }), { target: { value: '7' } });
-    fireEvent.click(screen.getByRole('button', { name: /T2.*Occupied/i }));
+    fireEvent.click(screen.getByRole('button', { name: /T2.*Unloaded.*Assigned spool/i }));
     expect(screen.getByRole('img', { name: 'Existing filament reel' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Replacement filament reel' })).toBeInTheDocument();
     const confirm = screen.getByRole('button', { name: 'Confirm assignment' });
@@ -70,14 +70,14 @@ describe('Spoolman scan dialog', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     expect(confirm).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: /T3.*Available/i }));
-    fireEvent.click(screen.getByRole('button', { name: /T2.*Occupied/i }));
+    fireEvent.click(screen.getByRole('button', { name: /T2.*Unloaded.*Assigned spool/i }));
     expect(screen.getByRole('checkbox')).not.toBeChecked();
     expect(confirm).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh destinations' }));
     expect(screen.queryByRole('button', { name: 'Confirm assignment' })).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /T2.*Occupied/i }));
+    fireEvent.click(screen.getByRole('button', { name: /T2.*Unloaded.*Assigned spool/i }));
     const refreshedConfirm = screen.getByRole('button', { name: 'Confirm assignment' });
     expect(refreshedConfirm).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox'));

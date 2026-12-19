@@ -22,7 +22,7 @@ def u1_state(spool_id=None, *, connected=True, complete=True, status="IDLE"):
                     "module_type": "snapmaker_u1",
                     "native_spoolman_snapshot_complete": complete,
                     "tray": [
-                        {"id": index, "spoolman_spool_id": spool_id if index == 0 else None, "native_spoolman": bool(spool_id) if index == 0 else False}
+                        {"id": index, "spoolman_spool_id": spool_id if index == 0 else None, "native_spoolman": bool(spool_id) if index == 0 else False, "u1_presence": "absent", "u1_assignment_known": complete}
                         for index in range(4)
                     ],
                 }
@@ -58,7 +58,7 @@ def mock_u1():
 
 
 def request(printer_id, *, expected=None, acknowledged=False):
-    return {"printer_id": printer_id, "ams_id": 0, "tray_id": 0, "spoolman_spool_id": 42, "expected_spool_id": expected, "expected_slot_fingerprint": json.dumps([None, None, None, None, None, expected, None]), "replacement_acknowledged": acknowledged}
+    return {"printer_id": printer_id, "ams_id": 0, "tray_id": 0, "spoolman_spool_id": 42, "expected_spool_id": expected, "expected_slot_fingerprint": json.dumps([json.dumps([None, None, None, None, None, expected, None]), "absent", True]), "replacement_acknowledged": acknowledged}
 
 
 @pytest.mark.asyncio
@@ -141,7 +141,7 @@ async def test_u1_stale_fingerprint_rejected(async_client: AsyncClient, setup_u1
 @pytest.mark.asyncio
 async def test_loaded_u1_filament_without_physical_id_is_not_empty(async_client: AsyncClient, setup_u1, mock_u1):
     state = u1_state()
-    state.raw_data["ams"][0]["tray"][0]["filament_detected"] = True
+    state.raw_data["ams"][0]["tray"][0]["u1_presence"] = "loaded"
     with patch("backend.app.api.routes.spoolman_inventory.printer_manager.get_status", return_value=state):
         preview = (await async_client.get("/api/v1/spoolman/inventory/confirmed-assignments/preview")).json()
         response = await async_client.post("/api/v1/spoolman/inventory/confirmed-assignments", json=request(setup_u1.id))
@@ -219,3 +219,21 @@ async def test_bambu_external_slot_uses_reported_shape(async_client: AsyncClient
     with patch("backend.app.api.routes.spoolman_inventory.printer_manager.get_status", return_value=state):
         preview = (await async_client.get("/api/v1/spoolman/inventory/confirmed-assignments/preview")).json()
     assert [(slot["ams_id"], slot["tray_id"], slot["available"]) for slot in preview["printers"][0]["slots"]] == [(255, 0, True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("presence", [None, "unknown", "changing", "loaded"])
+async def test_u1_rechecks_occupancy_before_confirmation(async_client, setup_u1, mock_u1, presence):
+    state = u1_state()
+    tray = state.raw_data["ams"][0]["tray"][0]
+    endpoint = "/api/v1/spoolman/inventory/confirmed-assignments"
+    with patch("backend.app.api.routes.spoolman_inventory.printer_manager.get_status", return_value=state):
+        preview = (await async_client.get(f"{endpoint}/preview")).json()["printers"][0]["slots"][0]
+        assert preview["available"]
+        tray["u1_presence"] = presence
+        changed = (await async_client.get(f"{endpoint}/preview")).json()["printers"][0]["slots"][0]
+        assert not changed["available"]
+        payload = {**request(setup_u1.id), "expected_slot_fingerprint": preview["fingerprint"]}
+        response = await async_client.post(endpoint, json=payload)
+        assert response.status_code == 409
+    mock_u1[1].assign_u1_spool.assert_not_called()

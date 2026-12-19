@@ -291,3 +291,40 @@ def test_failed_read_retries_after_negative_cache_expires(setup_u1):
     client._apply_snapmaker_u1_status(status)
     assert post.call_count == 8
     assert all(t["remaining_weight"] == 7 for t in trays(client))
+
+
+@pytest.mark.parametrize(
+    ("sensor", "channel", "spool_id", "presence", "known"),
+    [
+        (True, "load_finish", 38, "loaded", True),
+        (True, "load_finish", 0, "loaded", True),
+        (False, "unload_finish", 38, "absent", True),
+        (False, "unload_finish", 0, "absent", True),
+        (False, "wait_insert", None, "absent", False),
+        (None, "wait_insert", 0, "unknown", True),
+        ("false", "wait_insert", 0, "unknown", True),
+        (True, "preload_finish", 38, "preloaded", True),
+        (True, "unloading", 38, "changing", True),
+        (False, "load_finish", 38, "unknown", True),
+    ],
+)
+def test_u1_presence_and_assignment_are_independent(setup_u1, sensor, channel, spool_id, presence, known):
+    client, report, _, _ = setup_u1
+    feeder = report["filament_feed left"]["extruder0"]
+    feeder.update(channel_state=channel, remaining_weight=25.6)
+    if sensor is None:
+        feeder.pop("filament_detected")
+    else:
+        feeder["filament_detected"] = sensor
+    report["print_task_config"]["filament_spool_id"][0] = spool_id
+    client._apply_snapmaker_u1_status(report)
+
+    tray = trays(client)[0]
+    assert tray["u1_presence"] == presence
+    assert tray["u1_assignment_known"] is known
+    assert tray["u1_filament_detected"] is (sensor if isinstance(sensor, bool) else None)
+    assert tray["spoolman_spool_id"] == (spool_id or None)
+    assert tray["tray_type"] == "PLA"
+    serialized = printer_state_to_dict(client.state)["ams"][0]["tray"][0]
+    assert serialized["u1_presence"] == presence
+    assert serialized["u1_assignment_known"] is known

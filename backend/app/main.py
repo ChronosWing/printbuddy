@@ -1500,6 +1500,18 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
                 t.get("tray_uuid", ""),
                 t.get("tag_uid", ""),
                 t.get("vendor", ""),
+                (
+                    t.get("u1_presence"),
+                    t.get("u1_filament_detected"),
+                    t.get("u1_assignment_known"),
+                    t.get("spoolman_spool_id"),
+                    t.get("remaining_weight"),
+                    t.get("initial_weight"),
+                    t.get("channel_state"),
+                    t.get("channel_action_state"),
+                )
+                if a.get("module_type") == "snapmaker_u1"
+                else None,
             )
             for a in (state.raw_data.get("ams") or [])
             for t in a.get("tray", [])

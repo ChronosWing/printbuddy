@@ -373,6 +373,22 @@ def _snapmaker_u1_spool_id_reported(value: Any) -> bool:
     )
 
 
+def _snapmaker_u1_presence(detected: bool | None, *channel_states: str) -> str:
+    if any("load" in state and not state.endswith("_finish") for state in channel_states):
+        return "changing"
+    loaded = "load_finish" in channel_states
+    preloaded = "preload_finish" in channel_states
+    if (loaded or preloaded) and (detected is False or "unload_finish" in channel_states):
+        return "unknown"
+    if loaded:
+        return "loaded"
+    if preloaded:
+        return "preloaded"
+    if detected is True:
+        return "unknown" if "unload_finish" in channel_states else "detected"
+    return "absent" if detected is False else "unknown"
+
+
 def _snapmaker_u1_task_filament_metadata(config: dict[str, Any], index: int) -> dict[str, Any]:
     """Extract real U1 slot metadata from print_task_config arrays.
 
@@ -1287,6 +1303,8 @@ class MoonrakerPrinterClient:
         self._u1_spool_cache = {key: value for key, value in self._u1_spool_cache.items() if key in active_ids}
         for index, spool_id in assignments.items():
             slot = slots[index]
+            reported = _snapmaker_list_value(config, "filament_spool_id", index)
+            slot["u1_assignment_known"] = _snapmaker_u1_spool_id_reported(reported)
             slot["spoolman_spool_id"] = spool_id
             slot["native_spoolman"] = spool_id is not None
             if spool_id is None:
@@ -1352,7 +1370,8 @@ class MoonrakerPrinterClient:
                     continue
                 metadata = _snapmaker_u1_filament_metadata(values)
                 task_metadata = _snapmaker_u1_task_filament_metadata(task_config, extruder_index)
-                detected = bool(values.get("filament_detected"))
+                reported_detection = values.get("filament_detected")
+                detected = reported_detection if isinstance(reported_detection, bool) else None
                 channel_state = str(values.get("channel_state") or "").strip().lower()
                 channel_action_state = str(values.get("channel_action_state") or "").strip().lower()
                 loaded_to_extruder = channel_state == "load_finish" or channel_action_state == "load_finish"
@@ -1371,8 +1390,10 @@ class MoonrakerPrinterClient:
                     "tray_uuid": f"snapmaker-u1-e{extruder_index}",
                     "tag_uid": str(values.get("CARD_UID") or values.get("card_uid") or ""),
                     "vendor": task_metadata.get("vendor") or metadata["vendor"],
-                    "filament_detected": detected,
-                    "loaded_to_feeder": detected,
+                    "filament_detected": bool(detected),
+                    "u1_filament_detected": detected,
+                    "u1_presence": _snapmaker_u1_presence(detected, channel_state, channel_action_state),
+                    "loaded_to_feeder": bool(detected),
                     "loaded_to_extruder": loaded_to_extruder,
                     "module": module_name.removeprefix("filament_feed "),
                     "channel_state": values.get("channel_state"),

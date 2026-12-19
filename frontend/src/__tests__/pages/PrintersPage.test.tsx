@@ -143,7 +143,8 @@ describe('PrintersPage', () => {
 
   it('shows native U1 grams, zero and unknown weights, and refreshes reassigned spools', async () => {
     let remaining = 468.167;
-    let spoolId = 38;
+    let spoolId: number | null = 38;
+    let presence: 'loaded' | 'absent' | 'unknown' = 'loaded';
     function RefreshStatus() {
       const queryClient = useQueryClient();
       return <button onClick={() => queryClient.invalidateQueries({ queryKey: ['printerStatus', 7] })}>Refresh test status</button>;
@@ -158,7 +159,7 @@ describe('PrintersPage', () => {
           tray: [remaining, 300.5, 0, null].map((weight, id) => ({
             id, tray_type: 'PLA', tray_color: ['#000000', '#FF0000', '#F7BEA1', '#0066FF'][id],
             remain: weight == null ? -1 : Math.round(weight / 5), remaining_weight: weight,
-            initial_weight: 500, native_spoolman: true, spoolman_spool_id: id === 0 ? spoolId : [38, 36, 31, 27][id],
+            initial_weight: 500, native_spoolman: id !== 0 || spoolId !== null, u1_presence: id === 0 ? presence : undefined, u1_assignment_known: true, spoolman_spool_id: id === 0 ? spoolId : [38, 36, 31, 27][id],
             spoolman_vendor: 'SnapSpeed', spoolman_filament_name: 'Matte Black',
             loaded_to_feeder: true, loaded_to_extruder: id === 2, filament_detected: true,
             state: 11,
@@ -174,11 +175,24 @@ describe('PrintersPage', () => {
     expect(within(card).getByTestId('u1-weight-3')).toHaveTextContent('—');
     expect(within(card).getByTestId('u1-weight-0')).toHaveAttribute('title', 'SnapSpeed · Matte Black');
     expect(within(card).getAllByText('PLA')).toHaveLength(4);
-    expect(within(card).getByText('In extruder')).toBeInTheDocument();
+    expect(within(card).getAllByText('In extruder')).toHaveLength(2);
     remaining = 12;
     spoolId = 99;
     fireEvent.click(screen.getByText('Refresh test status'));
     await waitFor(() => expect(within(card).getByTestId('u1-weight-0')).toHaveTextContent('12 g'));
+    presence = 'absent';
+    fireEvent.click(screen.getByText('Refresh test status'));
+    expect(await within(card).findByText('Assigned spool #99')).toHaveTextContent('Assigned spool #99');
+    expect(within(card).getByText('Unloaded')).toBeInTheDocument();
+    expect(within(card).queryByTestId('u1-weight-0')).not.toBeInTheDocument();
+    spoolId = null;
+    fireEvent.click(screen.getByText('Refresh test status'));
+    expect(await within(card).findByText('Empty')).toBeInTheDocument();
+    expect(within(card).queryByText('Assigned spool #99')).not.toBeInTheDocument();
+    expect(within(card).getAllByText('PLA')).toHaveLength(3);
+    presence = 'unknown';
+    fireEvent.click(screen.getByText('Refresh test status'));
+    expect(await within(card).findByText('Status uncertain')).toBeInTheDocument();
   });
 
   describe('rendering', () => {
@@ -250,7 +264,7 @@ describe('PrintersPage', () => {
               { id: 0, tray_color: '#E72F1D', tray_type: 'PLA', tray_sub_brands: 'SnapSpeed', tray_id_name: null, tray_info_idx: null, remain: -1, k: null, cali_idx: null, tag_uid: '', tray_uuid: 'snapmaker-u1-e0', nozzle_temp_min: null, nozzle_temp_max: null, drying_temp: null, drying_time: null, state: 11, filament_detected: true, loaded_to_feeder: true, loaded_to_extruder: true, channel_state: 'load_finish', channel_action_state: 'load_finish' },
               { id: 1, tray_color: '#080A0D', tray_type: 'PLA', tray_sub_brands: 'SnapSpeed', tray_id_name: null, tray_info_idx: null, remain: -1, k: null, cali_idx: null, tag_uid: '', tray_uuid: 'snapmaker-u1-e1', nozzle_temp_min: null, nozzle_temp_max: null, drying_temp: null, drying_time: null, state: 11, filament_detected: true, loaded_to_feeder: true, loaded_to_extruder: false, channel_state: 'preload_finish', channel_action_state: 'none' },
               { id: 2, tray_color: '#1E88E5', tray_type: 'PLA', tray_sub_brands: 'PolyLite', tray_id_name: null, tray_info_idx: null, remain: -1, k: null, cali_idx: null, tag_uid: '', tray_uuid: 'snapmaker-u1-e2', nozzle_temp_min: null, nozzle_temp_max: null, drying_temp: null, drying_time: null, state: 11, filament_detected: true, loaded_to_feeder: true, loaded_to_extruder: false, channel_state: 'preload_finish', channel_action_state: 'none' },
-              { id: 3, tray_color: null, tray_type: null, tray_sub_brands: null, tray_id_name: null, tray_info_idx: null, remain: -1, k: null, cali_idx: null, tag_uid: '', tray_uuid: 'snapmaker-u1-e3', nozzle_temp_min: null, nozzle_temp_max: null, drying_temp: null, drying_time: null, state: 9, filament_detected: false, loaded_to_feeder: false, loaded_to_extruder: false, channel_state: 'wait_insert', channel_action_state: 'none' },
+              { id: 3, tray_color: null, tray_type: null, tray_sub_brands: null, tray_id_name: null, tray_info_idx: null, remain: -1, k: null, cali_idx: null, tag_uid: '', tray_uuid: 'snapmaker-u1-e3', nozzle_temp_min: null, nozzle_temp_max: null, drying_temp: null, drying_time: null, state: 9, filament_detected: false, loaded_to_feeder: false, loaded_to_extruder: false, channel_state: 'wait_insert', channel_action_state: 'none', u1_presence: 'absent', u1_assignment_known: true },
             ],
           }],
         })),
@@ -281,7 +295,7 @@ describe('PrintersPage', () => {
       expect(within(filamentSection).queryByText(/^AMS-/)).toBeNull();
       expect(within(filamentSection).getByText('In extruder')).toBeInTheDocument();
       expect(within(filamentSection).getAllByText('Preloaded')).toHaveLength(2);
-      expect(within(filamentSection).getAllByText('Empty')).toHaveLength(2);
+      expect(within(filamentSection).getByText('Empty')).toBeInTheDocument();
     });
 
     it('does not highlight a Snapmaker U1 spool when no active extruder is reported', async () => {

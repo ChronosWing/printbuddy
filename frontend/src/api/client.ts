@@ -332,6 +332,9 @@ export interface AMSTray {
   loaded_to_feeder?: boolean;
   loaded_to_extruder?: boolean;
   filament_detected?: boolean;
+  u1_presence?: import('../utils/u1FilamentState').U1Presence | null;
+  u1_assignment_known?: boolean | null;
+  u1_filament_detected?: boolean | null;
   channel_state?: string | null;
   channel_action_state?: string | null;
   channel_error?: string | null;
@@ -5479,7 +5482,7 @@ export const api = {
   getSpoolmanInventorySpool: (id: number) =>
     request<InventorySpool>(`/spoolman/inventory/spools/${id}`),
   previewConfirmedSpoolAssignment: () =>
-    request<{ printers: Array<{ printer_id: number; name: string; slots: Array<{ ams_id: number; tray_id: number; label: string; current_spool_id: number | null; fingerprint: string; replacement_required: boolean; color: string | null; material: string | null; filament_name: string | null; available: boolean; reason: string | null; mechanism: string }> }> }>('/spoolman/inventory/confirmed-assignments/preview'),
+    request<{ printers: Array<{ printer_id: number; name: string; slots: Array<{ ams_id: number; tray_id: number; label: string; current_spool_id: number | null; fingerprint: string; replacement_required: boolean; color: string | null; material: string | null; filament_name: string | null; available: boolean; reason: string | null; mechanism: string; u1_presence?: AMSTray["u1_presence"]; u1_assignment_known?: boolean }> }> }>('/spoolman/inventory/confirmed-assignments/preview'),
   confirmSpoolAssignment: (data: { spoolman_spool_id: number; printer_id: number; ams_id: number; tray_id: number; expected_spool_id: number | null; expected_slot_fingerprint: string; replacement_acknowledged: boolean }) =>
     request<{ outcome: string; printer_side: string; printbuddy: string; location: string }>('/spoolman/inventory/confirmed-assignments', { method: 'POST', body: JSON.stringify(data) }),
   createSpoolmanInventorySpool: (

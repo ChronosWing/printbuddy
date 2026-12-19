@@ -371,3 +371,28 @@ async def test_almost_done_ignores_stale_high_startup_sample_then_sends_at_97_pe
         )
 
     notification_service.on_print_almost_done.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,value", [("spoolman_spool_id", 12), ("remaining_weight", 25.6), ("u1_presence", "absent")]
+)
+async def test_u1_status_broadcasts_when_only_slot_details_change(field, value):
+    printer_id = 4244
+    main._last_status_broadcast.pop(printer_id, None)
+    state = _state_with_cfs_remain(3)
+    unit = state.raw_data["ams"][0]
+    unit["module_type"] = "snapmaker_u1"
+    with (
+        patch.object(main, "_sync_u1_native_locations_from_status", new_callable=AsyncMock),
+        patch.object(main, "mqtt_relay") as mqtt_relay,
+        patch.object(main, "printer_manager") as printer_manager,
+        patch.object(main.ws_manager, "send_printer_status", new_callable=AsyncMock) as send,
+        patch.object(main, "printer_state_to_dict", return_value={"connected": True}),
+    ):
+        mqtt_relay.on_printer_status = AsyncMock()
+        printer_manager.get_printer.return_value = None
+        await main.on_printer_status_change(printer_id, state)
+        unit["tray"][0][field] = value
+        await main.on_printer_status_change(printer_id, state)
+    assert send.await_count == 2

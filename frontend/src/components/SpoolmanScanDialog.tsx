@@ -1,3 +1,4 @@
+import { classifyU1Filament } from '../utils/u1FilamentState';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Barcode, CheckCircle2, CircleHelp, PackageSearch, ScanLine, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
@@ -120,10 +121,31 @@ export function SpoolmanScanDialog({ onClose, assignments }: { onClose: () => vo
           {previewLoading && <p role="status">Checking printer slots…</p>}{previewError && <p role="alert" className="text-red-100">Printer destinations are unavailable.</p>}
           <label className="block text-sm">Printer<select value={printerId ?? ''} onChange={(event) => { setPrinterId(Number(event.target.value) || null); setSlotKey(''); setAcknowledged(false); setAssignmentResult(null); }} className="mt-1 min-h-12 w-full rounded-lg border border-bambu-dark-tertiary bg-bambu-dark-secondary px-3"><option value="">Select printer</option>{preview?.printers.map((printer) => <option key={printer.printer_id} value={printer.printer_id}>{printer.name}</option>)}</select></label>
           {selectedPrinter && <div><p className="mb-2 text-sm font-semibold">Choose a slot or toolhead</p><div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="Slot or toolhead">
-            {selectedPrinter.slots.map((slot) => <button type="button" key={`${slot.ams_id}:${slot.tray_id}`} aria-pressed={slotKey === `${slot.ams_id}:${slot.tray_id}`} onClick={() => { setSlotKey(`${slot.ams_id}:${slot.tray_id}`); setAcknowledged(false); setAssignmentResult(null); }} className={`min-h-28 rounded-xl border p-2 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-300 ${slotKey === `${slot.ams_id}:${slot.tray_id}` ? 'border-blue-300 bg-blue-500/20' : slot.available ? 'border-bambu-dark-tertiary bg-bambu-dark-secondary hover:border-blue-400' : 'border-amber-500/60 bg-amber-500/10'}`}>
-              <span className="flex items-center gap-2"><FilamentSpoolGraphic colors={[slot.color]} size={38} label={`${slot.label} filament reel`} /><span className="min-w-0"><strong className="block truncate">{slot.label}</strong><span className="block truncate text-xs text-bambu-gray-light">{slot.material || slot.filament_name || (slot.current_spool_id ? 'Material unknown' : 'Empty')}</span></span></span>
-              <span className={`mt-2 block text-xs ${slot.available ? 'text-bambu-gray-light' : 'text-amber-900 dark:text-amber-100'}`}>{slot.available ? slot.current_spool_id ? `Occupied · spool #${slot.current_spool_id}` : 'Available · empty' : `Unavailable · ${slot.reason}`}</span>
-            </button>)}
+            {selectedPrinter.slots.map((slot) => {
+              const u1 = slot.mechanism === 'u1_native' ? classifyU1Filament({
+                u1_presence: slot.u1_presence,
+                u1_assignment_known: slot.u1_assignment_known,
+                spoolman_spool_id: slot.current_spool_id,
+              }) : null;
+              const showFilament = !u1 || u1.present;
+              const material = showFilament ? slot.material || slot.filament_name : null;
+              const heading = material || u1?.label || (slot.current_spool_id ? 'Material unknown' : 'Empty');
+              const assignment = u1
+                ? [material && u1.label, u1.assignmentLabel, slot.available && u1.empty && 'Available'].filter(Boolean).join(' · ')
+                : slot.available ? slot.current_spool_id ? `Occupied · spool #${slot.current_spool_id}` : 'Available · empty' : null;
+              return (
+                <button type="button" key={`${slot.ams_id}:${slot.tray_id}`} aria-pressed={slotKey === `${slot.ams_id}:${slot.tray_id}`}
+                  onClick={() => { setSlotKey(`${slot.ams_id}:${slot.tray_id}`); setAcknowledged(false); setAssignmentResult(null); }}
+                  className={`min-h-28 rounded-xl border p-2 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-300 ${slotKey === `${slot.ams_id}:${slot.tray_id}` ? 'border-blue-300 bg-blue-500/20' : slot.available ? 'border-bambu-dark-tertiary bg-bambu-dark-secondary hover:border-blue-400' : 'border-amber-500/60 bg-amber-500/10'}`}>
+                  <span className="flex items-center gap-2">
+                    <FilamentSpoolGraphic colors={[showFilament ? slot.color : null]} size={38} label={`${slot.label} filament reel`} />
+                    <span className="min-w-0"><strong className="block truncate">{slot.label}</strong><span className="block truncate text-xs text-bambu-gray-light">{heading}</span></span>
+                  </span>
+                  {assignment && <span className="mt-2 block text-xs text-bambu-gray-light">{assignment}</span>}
+                  {!slot.available && <span className="mt-2 block text-xs text-amber-900 dark:text-amber-100">Unavailable · {slot.reason}</span>}
+                </button>
+              );
+            })}
           </div></div>}
           {selectedPrinter && selectedPrinter.slots.length === 0 && <p className="text-sm text-bambu-gray-light">No reported assignable slots.</p>}
           {selectedSlot && <div className={`rounded-lg border p-3 text-sm ${selectedSlot.available ? 'border-bambu-dark-tertiary bg-bambu-dark-secondary' : 'border-amber-500/60 bg-amber-500/10'}`}><p className="font-semibold">{selectedPrinter?.name} · {selectedSlot.label}</p>{!selectedSlot.available && <p role="alert" className="mt-2 font-medium text-amber-900 dark:text-amber-100">{selectedSlot.reason}</p>}{selectedSlot.available && selectedSlot.current_spool_id === null && <p>Empty destination → physical spool #{spool.id}</p>}{selectedSlot.available && selectedSlot.current_spool_id !== null && <div className="mt-2 flex items-center justify-center gap-3"><div className="min-w-0 text-center"><FilamentSpoolGraphic colors={existingSpool ? [existingSpool.rgba, ...(existingSpool.extra_colors?.split(',') ?? [])] : [selectedSlot.color]} size={54} label="Existing filament reel" /><p className="truncate text-xs">{selectedSlot.mechanism === 'u1_native' ? 'Physical' : 'PrintBuddy-associated'} spool #{selectedSlot.current_spool_id}</p><p className="truncate text-xs text-bambu-gray-light">{existingSpool?.slicer_filament_name || selectedSlot.filament_name || selectedSlot.material || 'Filament unknown'}</p></div><span className="text-2xl text-amber-800 dark:text-amber-200" aria-hidden="true">→</span><div className="min-w-0 text-center"><FilamentSpoolGraphic colors={colors} size={54} label="Replacement filament reel" /><p className="truncate text-xs">Physical spool #{spool.id}</p><p className="truncate text-xs text-bambu-gray-light">{spool.slicer_filament_name || spool.material}</p></div></div>}</div>}

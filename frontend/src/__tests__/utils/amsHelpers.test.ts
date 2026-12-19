@@ -151,7 +151,7 @@ describe('resolveLoadedFilamentInfo', () => {
     const physical = spool({ id: 42, brand: printerName === 'U1' ? 'Panchroma' : 'Bambu Lab', subtype, color_name: color, label_weight: 1000, weight_used: 750 });
     const result = resolveLoadedFilamentInfo({
       printer: { ...printer, name: printerName },
-      status: status({ tray_now: 2, ams: [ams({ id: 0, module_type: moduleType, tray: [tray({ id: 2, tray_type: 'PLA', spoolman_spool_id: 42, tray_color: 'FF0000', active: true })] })] }),
+      status: status({ tray_now: 2, ams: [ams({ id: 0, module_type: moduleType, tray: [tray({ id: 2, tray_type: 'PLA', spoolman_spool_id: 42, tray_color: 'FF0000', active: true, u1_presence: 'loaded' })] })] }),
       spoolmanSpools: [physical],
       spoolmanSlotAssignments: [{ printer_id: 7, printer_name: printerName, ams_id: 0, tray_id: 2, spoolman_spool_id: 42, ams_label: moduleType }],
     });
@@ -161,11 +161,23 @@ describe('resolveLoadedFilamentInfo', () => {
   it('does not invent a physical U1 spool when only toolhead telemetry exists', () => {
     const result = resolveLoadedFilamentInfo({
       printer: { ...printer, name: 'U1' },
-      status: status({ tray_now: 1, ams: [ams({ id: 0, module_type: 'snapmaker_u1', tray: [tray({ id: 1, tray_type: 'PLA', tray_color: '73518CFF', active: true })] })] }),
+      status: status({ tray_now: 1, ams: [ams({ id: 0, module_type: 'snapmaker_u1', tray: [tray({ id: 1, tray_type: 'PLA', tray_color: '73518CFF', active: true, u1_presence: 'loaded', u1_assignment_known: true })] })] }),
       spoolmanSpools: [],
       spoolmanSlotAssignments: [],
     });
     expect(result).toMatchObject({ source: 'telemetry', spool: null, material: 'PLA' });
+  });
+
+  it.each(['absent', 'unknown', 'changing', 'preloaded'] as const)('excludes a U1 with %s presence from active and fallback results', (u1_presence) => {
+    const result = resolveLoadedFilamentInfo({
+      printer,
+      status: status({ tray_now: 0, ams: [ams({ module_type: 'snapmaker_u1', tray: [
+        tray({ u1_presence, u1_assignment_known: true, spoolman_spool_id: 42, tray_type: 'PLA', active: true }),
+      ] })] }),
+      spoolmanSpools: [spool({ id: 42 })],
+      spoolmanSlotAssignments: [],
+    });
+    expect(result).toBeNull();
   });
 
   it('prefers the assigned Spoolman spool for the currently active AMS slot', () => {
