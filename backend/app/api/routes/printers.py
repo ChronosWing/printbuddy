@@ -52,7 +52,11 @@ from backend.app.services.bambu_ftp import (
 from backend.app.services.printer_diagnostic import run_connection_diagnostic
 from backend.app.services.printer_manager import (
     get_derived_status_name,
+    printer_is_connected_async,
     printer_manager,
+    read_all_printer_statuses,
+    read_printer_status,
+    request_printer_status_async,
     resolve_plate_id,
     supports_chamber_temp,
     supports_drying,
@@ -415,7 +419,7 @@ async def get_available_filaments(
     filaments = []
 
     for printer in printers_list:
-        status = printer_manager.get_status(printer.id)
+        status = await read_printer_status(printer_manager, printer.id)
         if not status:
             continue
 
@@ -487,7 +491,7 @@ async def get_developer_mode_warnings(
     """Check if any connected printer lacks developer LAN mode."""
     result = await db.execute(select(Printer).where(Printer.is_active == True))  # noqa: E712
     printers = result.scalars().all()
-    statuses = printer_manager.get_all_statuses()
+    statuses = await read_all_printer_statuses(printer_manager)
 
     warnings = []
     for printer in printers:
@@ -683,7 +687,7 @@ async def get_printer_status(
     if not printer:
         raise HTTPException(404, "Printer not found")
 
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
     if not state:
         return PrinterStatus(
             id=printer_id,
@@ -1037,7 +1041,7 @@ async def refresh_printer_status(
     if not printer:
         raise HTTPException(404, "Printer not found")
 
-    success = printer_manager.request_status_update(printer_id)
+    success = await request_printer_status_async(printer_manager, printer_id)
     if not success:
         raise HTTPException(400, "Printer not connected")
 
@@ -1159,7 +1163,7 @@ async def get_printer_cover(
     if not printer:
         raise HTTPException(404, "Printer not found")
 
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
     if not state:
         raise HTTPException(404, "Printer not connected")
 
@@ -2460,7 +2464,7 @@ async def start_drying(
         raise HTTPException(404, "Printer not found")
 
     # Server-side guard: reject if this model/firmware doesn't support drying
-    live_state = printer_manager.get_status(printer_id)
+    live_state = await read_printer_status(printer_manager, printer_id)
     firmware = live_state.firmware_version if live_state else None
     if not supports_drying(printer.model, firmware):
         raise HTTPException(400, "Drying not supported for this printer model or firmware version")
@@ -2923,7 +2927,7 @@ async def configure_ams_slot(
         # No preset provided — try slot reuse or generic fallback
         current_tray_info_idx = ""
         current_tray_type = ""
-        state = printer_manager.get_status(printer_id)
+        state = await read_printer_status(printer_manager, printer_id)
         if state and state.raw_data:
             from backend.app.api.routes.inventory import _find_tray_in_ams_data
 
@@ -3076,7 +3080,7 @@ async def configure_ams_slot(
             # Resolve slot's extruder index for the K-profile match key. Same
             # logic as _apply_pa_after_refresh: external slots invert tray→extruder,
             # AMS slots come from ams_extruder_map. Falls back to 0 (single-nozzle).
-            slot_state = printer_manager.get_status(printer_id)
+            slot_state = await read_printer_status(printer_manager, printer_id)
             slot_extruder: int | None = None
             if slot_state and slot_state.ams_extruder_map:
                 if ams_id == 255:
@@ -3200,7 +3204,11 @@ async def configure_ams_slot(
 
     # Request fresh status push from printer so frontend gets updated data via WebSocket
     logger.info("[configure_ams_slot] Requesting status update from printer")
-    update_result = client.request_status_update()
+    update_result = (
+        await client.request_status_update_async()
+        if isinstance(client, MoonrakerPrinterClient)
+        else client.request_status_update()
+    )
     logger.info("[configure_ams_slot] Status update request result: %s", update_result)
 
     return {
@@ -3268,7 +3276,7 @@ async def get_ams_labels(
     """
     # Build serial -> ams_id map from live printer state
     serial_to_ams_id: dict[str, int] = {}
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
     if state and state.raw_data:
         for ams_unit in state.raw_data.get("ams", []):
             sn = str(ams_unit.get("sn") or ams_unit.get("serial_number") or "")
@@ -3470,13 +3478,13 @@ async def clear_plate(
     if not printer:
         raise HTTPException(404, "Printer not found")
 
-    if not printer_manager.is_connected(printer_id):
+    if not await printer_is_connected_async(printer_manager, printer_id):
         raise HTTPException(400, "Printer not connected")
 
     # Accept the acknowledgment whenever the printer is awaiting it — not only when the
     # reported state is FINISH/FAILED. After a power cycle the printer boots into IDLE
     # but the awaiting flag persists, and the user still needs a way to ack it (#961).
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
     awaiting = printer_manager.is_awaiting_plate_clear(printer_id)
     if not awaiting and (not state or state.state not in ("FINISH", "FAILED")):
         raise HTTPException(
@@ -4179,7 +4187,7 @@ async def _apply_pa_after_refresh(printer_id: int, ams_id: int, slot_id: int):
         if not client:
             return
 
-        state = printer_manager.get_status(printer_id)
+        state = await read_printer_status(printer_manager, printer_id)
         if not state or not state.raw_data:
             return
 
@@ -4471,7 +4479,7 @@ async def get_runtime_debug(
     if not printer:
         raise HTTPException(404, "Printer not found")
 
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
 
     return {
         "printer_name": printer.name,

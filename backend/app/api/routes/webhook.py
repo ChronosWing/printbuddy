@@ -13,7 +13,7 @@ from backend.app.models.api_key import APIKey
 from backend.app.models.archive import PrintArchive
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.printer import Printer
-from backend.app.services.printer_manager import printer_manager
+from backend.app.services.printer_manager import printer_manager, read_printer_status
 
 logger = logging.getLogger(__name__)
 
@@ -217,7 +217,7 @@ async def webhook_stop_print(
     check_permission(api_key, "control_printer")
     check_printer_access(api_key, printer_id)
 
-    status = printer_manager.get_status(printer_id)
+    status = await read_printer_status(printer_manager, printer_id)
     if not status or not status.connected:
         raise HTTPException(status_code=503, detail="Printer not connected")
 
@@ -245,7 +245,7 @@ async def webhook_cancel_print(
     check_permission(api_key, "control_printer")
     check_printer_access(api_key, printer_id)
 
-    status = printer_manager.get_status(printer_id)
+    status = await read_printer_status(printer_manager, printer_id)
     if not status or not status.connected:
         raise HTTPException(status_code=503, detail="Printer not connected")
 
@@ -280,7 +280,7 @@ async def webhook_get_printer_status(
     if not printer:
         raise HTTPException(status_code=404, detail="Printer not found")
 
-    status = printer_manager.get_status(printer_id)
+    status = await read_printer_status(printer_manager, printer_id)
 
     return PrinterStatusResponse(
         id=printer.id,

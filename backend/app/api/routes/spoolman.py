@@ -21,7 +21,7 @@ from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.models.user import User
-from backend.app.services.printer_manager import printer_manager
+from backend.app.services.printer_manager import printer_manager, read_printer_status
 from backend.app.services.spoolman import (
     SpoolmanClientError,
     SpoolmanNotFoundError,
@@ -203,7 +203,7 @@ async def sync_printer_ams(
         raise HTTPException(status_code=404, detail="Printer not found")
 
     # Get current printer state with AMS data
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
     if not state:
         raise HTTPException(status_code=404, detail="Printer not connected")
 
@@ -474,7 +474,7 @@ async def sync_all_printers(
     all_empty_slots: list[tuple[int, int, int]] = []  # (printer_id, ams_id, tray_id)
 
     for printer in printers:
-        state = printer_manager.get_status(printer.id)
+        state = await read_printer_status(printer_manager, printer.id)
         if not state or not state.raw_data:
             continue
 
@@ -941,7 +941,7 @@ async def link_spool(
                 # Pull printer state via printer_manager (mqtt_client.printer_state
                 # was a non-existent attribute — the hasattr check silently
                 # returned None, defeating every state-based lookup below).
-                state = printer_manager.get_status(p_id)
+                state = await read_printer_status(printer_manager, p_id)
                 nozzle_diameter = "0.4"
                 if state and state.nozzles:
                     nd = state.nozzles[0].nozzle_diameter

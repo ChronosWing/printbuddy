@@ -67,6 +67,34 @@ Focused validation passed 114 backend tests across location sync, status
 broadcast, confirmed assignment, native inventory and the Moonraker provider.
 Ruff lint and diff checks passed. No live validation was performed.
 
-**Hold release and cutover.** Review the corrected preview and preserve diagnostics
-before any future authorized deployment. Follow the [hardware plan](HARDWARE_TEST_PLAN.md)
-for Phase 6. The candidate's exact runtime stall frame is still unknown.
+## Shared Moonraker status blocking correction
+
+The c08e2970 candidate reached readiness but rolled back on the first
+five-second HTTP probe timeout. Its saved Docker check had succeeded in
+8.02 seconds. After rollback, the stable release watchdog captured
+synchronous Moonraker spool inventory I/O on the event loop. The
+[known-issues entry](KNOWN_ISSUES.md) records the trace and the limits of
+the candidate evidence.
+
+The status readers used by async REST and WebSocket handlers now share
+one Moonraker worker refresh per printer. The worker collects into a
+private snapshot. The event loop publishes completed, still-current results
+and dispatches callbacks. Native reconciliation remains cache-only. Tests
+held a Moonraker inventory response open while HTTP health responded, joined
+concurrent readers to one refresh, and covered cancellation, replacement,
+refresh errors and post-command confirmation.
+
+Focused validation passed 277 service and API tests plus 29 selected route
+and support checks. Ruff lint and diff checks passed.
+
+The five-minute stable baseline returned HTTP 200 and Docker healthy
+at six one-minute samples. Total times were 1.653, 4.883, 0.008, 0.003,
+2.146 and 0.004 seconds. No 30-second timeout occurred. For any separately
+approved deployment, keep a five-minute readiness window and a separate
+five-minute stability window. Probe locally every 30–60 seconds with a
+30-second deadline. Save diagnostics at the first miss. Treat responses over
+10 seconds as degraded. Fail on two consecutive HTTP failures or Docker
+remaining unhealthy across two checks.
+
+**Hold release and cutover.** Preview and live hardware validation remain
+separate steps. No additional deployment was attempted for this correction.

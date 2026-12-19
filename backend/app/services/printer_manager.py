@@ -211,6 +211,7 @@ class PrinterManager:
         self._on_drying_complete: Callable[[int, int], None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._u1_light_tasks: dict[int, asyncio.Task] = {}
+        self._retired_moonraker_refreshes: dict[int, asyncio.Task[bool]] = {}
         # Track who started the current print (Issue #206)
         self._current_print_user: dict[int, dict] = {}  # {printer_id: {"user_id": int, "username": str}}
         # Track printers awaiting plate-clear acknowledgment after a finished/failed print.
@@ -402,6 +403,15 @@ class PrinterManager:
         """Connect to a printer."""
         if printer.id in self._clients:
             self.disconnect_printer(printer.id, timeout=REPLACEMENT_DISCONNECT_TIMEOUT_SECONDS)
+        # A disconnected client's pending HTTP work must finish before this
+        # printer can start another refresh through a replacement client.
+        while retired := self._retired_moonraker_refreshes.get(printer.id):
+            if retired.done():
+                self._retired_moonraker_refreshes.pop(printer.id, None)
+                break
+            await asyncio.shield(retired)
+        if printer.id in self._clients:
+            return self._clients[printer.id].state.connected
 
         printer_id = printer.id
 
@@ -470,7 +480,7 @@ class PrinterManager:
         self._clients[printer_id] = client
         self._models[printer_id] = printer.model  # Cache model for feature detection
         self._printer_info[printer_id] = PrinterInfo(printer.name, printer.serial_number, provider)
-        if callable(getattr(client, "_is_snapmaker_u1", None)) and client._is_snapmaker_u1():
+        if isinstance(client, MoonrakerPrinterClient) and client._is_snapmaker_u1():
             self._u1_light_tasks[printer_id] = asyncio.create_task(client.watch_u1_cavity_light())
 
         # Wait a moment for connection
@@ -483,7 +493,16 @@ class PrinterManager:
         if task:
             task.cancel()
         if printer_id in self._clients:
-            self._clients[printer_id].disconnect(timeout=timeout)
+            client = self._clients[printer_id]
+            if isinstance(client, MoonrakerPrinterClient) and (refresh := client.pending_status_refresh):
+                self._retired_moonraker_refreshes[printer_id] = refresh
+
+                def clear_retired(task: asyncio.Task[bool]) -> None:
+                    if self._retired_moonraker_refreshes.get(printer_id) is task:
+                        self._retired_moonraker_refreshes.pop(printer_id, None)
+
+                refresh.add_done_callback(clear_retired)
+            client.disconnect(timeout=timeout)
             del self._clients[printer_id]
         self._models.pop(printer_id, None)  # Clean up model cache
         self._printer_info.pop(printer_id, None)  # Clean up printer info cache
@@ -523,12 +542,13 @@ class PrinterManager:
         """Get the cached model for a printer."""
         return self._models.get(printer_id)
 
-    def get_all_statuses(self) -> dict[int, PrinterState]:
+    def get_all_statuses(self, *, refresh_moonraker: bool = True) -> dict[int, PrinterState]:
         """Get status of all connected printers (checks for stale connections)."""
         result = {}
         for printer_id, client in self._clients.items():
             # Check staleness and update connected state if needed
-            client.check_staleness()
+            if refresh_moonraker or not isinstance(client, MoonrakerPrinterClient):
+                client.check_staleness()
             result[printer_id] = client.state
         return result
 
@@ -1187,6 +1207,45 @@ def printer_state_to_dict(state: PrinterState, printer_id: int | None = None, mo
 
 # Global printer manager instance
 printer_manager = PrinterManager()
+
+
+async def read_printer_status(manager: PrinterManager, printer_id: int, *, after: float | None = None) -> PrinterState | None:
+    """Refresh Moonraker off-loop while retaining other providers' read behavior."""
+    client = manager.get_client(printer_id)
+    if not isinstance(client, MoonrakerPrinterClient):
+        return manager.get_status(printer_id)
+    refreshed = await client.request_status_update_async(after=after)
+    if manager.get_client(printer_id) is not client or (after is not None and not refreshed):
+        return None
+    return client.state
+
+
+async def read_all_printer_statuses(manager: PrinterManager) -> dict[int, PrinterState]:
+    statuses = manager.get_all_statuses(refresh_moonraker=False)
+    moonraker_ids = [
+        printer_id for printer_id in statuses if isinstance(manager.get_client(printer_id), MoonrakerPrinterClient)
+    ]
+    refreshed = await asyncio.gather(*(read_printer_status(manager, printer_id) for printer_id in moonraker_ids))
+    for printer_id, state in zip(moonraker_ids, refreshed, strict=True):
+        if state is None:
+            statuses.pop(printer_id, None)
+        else:
+            statuses[printer_id] = state
+    return statuses
+
+
+async def printer_is_connected_async(manager: PrinterManager, printer_id: int) -> bool:
+    if not isinstance(manager.get_client(printer_id), MoonrakerPrinterClient):
+        return manager.is_connected(printer_id)
+    state = await read_printer_status(manager, printer_id)
+    return state is not None and state.connected
+
+
+async def request_printer_status_async(manager: PrinterManager, printer_id: int) -> bool:
+    client = manager.get_client(printer_id)
+    if isinstance(client, MoonrakerPrinterClient):
+        return await client.request_status_update_async()
+    return manager.request_status_update(printer_id)
 
 
 async def init_printer_connections(db: AsyncSession):

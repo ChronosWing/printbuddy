@@ -123,6 +123,34 @@ stderr and any watchdog stacks before cleanup. Separate a bounded startup
 window from a post-start stability check and allow rollback readiness to
 cover the observed startup time.
 
+## Shared Moonraker status I/O blocks the event loop
+
+The corrected preview c08e2970 served initial WebSocket status and passed
+a Docker readiness probe in 8.02 seconds. A separate five-second HTTP probe
+timed out while Docker still reported healthy, triggering rollback. The
+short candidate run captured no recurring native feedback, Spoolman read
+error or watchdog stack. The call behind that timeout remains unconfirmed.
+
+The restored stable watchdog captured AMS location reconciliation calling
+get_status, then check_staleness, Moonraker status refresh and the synchronous
+Spoolman proxy read. The cache-only correction removes the reconciliation
+trigger. The underlying HTTP calls also run on ordinary REST and WebSocket
+status reads in both revisions. Those readers can therefore delay unrelated
+requests to the same FastAPI event loop.
+
+The targeted correction offloads those Moonraker reads and shares a refresh
+among concurrent readers. A detached snapshot is published on the event loop
+only if no disconnect or newer synchronous state update superseded it. Native
+assignment confirmation requires a refresh started after the command. Legacy
+synchronous command flows retain their existing confirmation semantics.
+
+The five-minute stable baseline recorded six HTTP 200 responses, all with
+Docker healthy. Total latency ranged from 0.003 to 4.883 seconds. No
+correlated watchdog or Spoolman errors appeared in that window. See
+[project status](PROJECT_STATUS.md) for the revised deployment probe policy.
+A healthy baseline does not exclude longer stalls during reconnect or live
+inventory activity.
+
 ## Development reproduction and open questions
 
 The following independent checks remain pending.

@@ -5,7 +5,9 @@ import json
 import logging
 import math
 import re
+import threading
 import time
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -727,6 +729,11 @@ class MoonrakerPrinterClient:
         self._current_print_started_at: float | None = None
         self._u1_spool_cache: dict[int, tuple[float, dict[str, Any] | None]] = {}
         self._file_metadata_cache: dict[str, dict[str, Any]] = {}
+        self._status_io_lock = threading.Lock()
+        self._status_generation = 0
+        self._light_generation = 0
+        self._refresh_task: asyncio.Task[bool] | None = None
+        self._refresh_started_at = 0.0
 
     @property
     def _headers(self) -> dict[str, str]:
@@ -759,6 +766,7 @@ class MoonrakerPrinterClient:
         light = _u1_cavity_light_state(values)
         if light == self.state.chamber_light:
             return
+        self._light_generation += 1
         self.state.chamber_light = light
         if self.on_state_change:
             self.on_state_change(self.state)
@@ -1542,6 +1550,7 @@ class MoonrakerPrinterClient:
         return True
 
     def connect(self) -> None:
+        self._status_generation += 1
         self.state.status_sample_at = None
         if self._is_snapmaker_u1():
             self.state.chamber_light = None
@@ -1569,6 +1578,7 @@ class MoonrakerPrinterClient:
             self.state.connected = True
 
     def disconnect(self, timeout: float = 0) -> None:  # noqa: ARG002 - kept for Bambu client compatibility
+        self._status_generation += 1
         self.state.connected = False
         if self._is_snapmaker_u1():
             self.state.chamber_light = None
@@ -1663,7 +1673,71 @@ class MoonrakerPrinterClient:
                 self.on_print_complete(payload)
 
     def request_status_update(self) -> bool:
-        previous_state = self._last_state if self._has_status_sample else None
+        # Synchronous command confirmation still needs a fresh sample. Serialize
+        # it with the detached reader's I/O and supersede any pending result.
+        with self._status_io_lock:
+            self._status_generation += 1
+            self._collect_status()
+        self._publish_status()
+        return True
+
+    @property
+    def pending_status_refresh(self) -> asyncio.Task[bool] | None:
+        task = self._refresh_task
+        return task if task is not None and not task.done() else None
+
+    async def request_status_update_async(self, *, after: float | None = None) -> bool:
+        """Share one refresh across readers, publishing only on the event loop."""
+        task = self._refresh_task
+        while task is not None and not task.done() and after is not None and self._refresh_started_at < after:
+            # A confirmation must never reuse a request started before its command.
+            await asyncio.shield(task)
+            task = self._refresh_task
+        if task is None or task.done():
+            self._refresh_started_at = time.monotonic()
+            task = self._refresh_task = asyncio.create_task(self._refresh_status(self._status_generation))
+        return await asyncio.shield(task)
+
+    async def _refresh_status(self, generation: int) -> bool:
+        if self._status_generation != generation:
+            return False
+        light_generation = self._light_generation
+        # Only the worker's private state and the caches used by status collection
+        # are mutable there. Lifecycle bookkeeping and callbacks remain on the loop.
+        sample = copy(self)
+        sample.state = deepcopy(self.state)
+        sample._u1_spool_cache = deepcopy(self._u1_spool_cache)
+        sample._file_metadata_cache = deepcopy(self._file_metadata_cache)
+
+        def collect() -> None:
+            with self._status_io_lock:
+                if self._status_generation == generation:
+                    sample._collect_status()
+
+        try:
+            await asyncio.to_thread(collect)
+        except Exception:
+            if self._status_generation == generation:
+                self.state = deepcopy(self.state)
+                self.state.connected = False
+                if self._is_snapmaker_u1():
+                    self.state.chamber_light = None
+            logger.debug("Moonraker status refresh failed", exc_info=True)
+            return False
+        if self._status_generation != generation:
+            return False
+        if self._light_generation != light_generation:
+            sample.state.chamber_light = self.state.chamber_light
+        self.state = sample.state
+        self._u1_spool_cache = sample._u1_spool_cache
+        for filename, metadata in sample._file_metadata_cache.items():
+            self._file_metadata_cache.setdefault(filename, metadata)
+        while len(self._file_metadata_cache) > 8:
+            self._file_metadata_cache.pop(next(iter(self._file_metadata_cache)))
+        self._publish_status()
+        return True
+
+    def _collect_status(self) -> None:
         status = self._query_objects(
             ["webhooks", "print_stats", "virtual_sdcard", "display_status", "extruder", "heater_bed"]
         )
@@ -1735,10 +1809,12 @@ class MoonrakerPrinterClient:
         self._apply_snapmaker_u1_status(status)
         _apply_moonraker_fans(self.state, status)
         self.state.status_sample_at = time.monotonic()
+
+    def _publish_status(self) -> None:
+        previous_state = self._last_state if self._has_status_sample else None
         self._emit_status_callbacks(previous_state)
         self._last_state = self.state.state
         self._has_status_sample = True
-        return True
 
     def download_file(self, remote_path: str) -> bytes | None:
         normalized = self._normalize_gcodes_path(remote_path)
@@ -1831,7 +1907,11 @@ class MoonrakerPrinterClient:
         """Issue one native assignment; caller must verify a fresh status sample."""
         if not self.supports_u1_spool_assignment() or channel not in range(4) or spool_id <= 0:
             return False
-        self._post("printer/gcode/script", {"script": f"SET_SPOOL_ID LANE=E{channel} SPOOL_ID={spool_id}"})
+        try:
+            self._post("printer/gcode/script", {"script": f"SET_SPOOL_ID LANE=E{channel} SPOOL_ID={spool_id}"})
+        finally:
+            # Even a timed-out command may have changed the firmware assignment.
+            self._status_generation += 1
         return True
 
     def set_nozzle_temperature(self, target: int | float) -> bool:
@@ -1894,6 +1974,7 @@ class MoonrakerPrinterClient:
         except httpx.HTTPError:
             self._apply_u1_cavity_light(None)
             raise
+        self._light_generation += 1
         self.state.chamber_light = _u1_cavity_light_state(self._query_u1_cavity_light())
         return True
 

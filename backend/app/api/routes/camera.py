@@ -1238,7 +1238,7 @@ async def check_plate_empty(
         check_plate_empty as do_check,
         is_plate_detection_available,
     )
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_manager, read_printer_status
 
     # Check printer exists first (before OpenCV check)
     printer = await get_printer_or_404(printer_id, db)
@@ -1256,7 +1256,7 @@ async def check_plate_empty(
 
     # Check chamber light status
     light_warning = False
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
     if state and not state.chamber_light:
         light_warning = True
 
@@ -1354,7 +1354,7 @@ async def calibrate_plate_detection(
         calibrate_plate,
         is_plate_detection_available,
     )
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_manager, read_printer_status
 
     # Check printer exists first (before OpenCV check)
     printer = await get_printer_or_404(printer_id, db)
@@ -1371,7 +1371,7 @@ async def calibrate_plate_detection(
         )
 
     # Check chamber light - warn but don't block
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
     light_warning = state and not state.chamber_light
 
     success, message, index = await calibrate_plate(
@@ -1454,7 +1454,7 @@ async def get_plate_detection_status(
         get_calibration_status,
         is_plate_detection_available,
     )
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_manager, read_printer_status
 
     # Verify printer exists first (before OpenCV check)
     await get_printer_or_404(printer_id, db)
@@ -1469,7 +1469,7 @@ async def get_plate_detection_status(
         }
 
     # Get chamber light status
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
     chamber_light = state.chamber_light if state else False
 
     status = get_calibration_status(printer_id, plate_type)

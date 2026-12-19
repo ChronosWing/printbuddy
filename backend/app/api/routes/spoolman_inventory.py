@@ -42,7 +42,7 @@ from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.models.user import User
 from backend.app.schemas.spool import SpoolKProfileBase
 from backend.app.schemas.spoolman import SpoolmanFilamentPatch, SpoolmanSlotAssignmentEnriched
-from backend.app.services.printer_manager import printer_manager
+from backend.app.services.printer_manager import printer_manager, read_all_printer_statuses, read_printer_status
 from backend.app.services.spoolman import (
     SpoolmanClient,
     SpoolmanClientError,
@@ -1068,7 +1068,7 @@ async def get_all_spoolman_slot_assignments(
     # Same pattern as inventory.py:765-806 for the local /assignments endpoint.
     printer_ids = {s.printer_id for s in slots}
     serial_map: dict[tuple[int, int], str] = {}
-    all_statuses = printer_manager.get_all_statuses()
+    all_statuses = await read_all_printer_statuses(printer_manager)
     for pid in printer_ids:
         state = all_statuses.get(pid)
         if not (state and state.raw_data):
@@ -1184,7 +1184,7 @@ async def sync_spoolman_ams_weights(
             skipped += 1
             continue
 
-        state = printer_manager.get_status(assignment.printer_id)
+        state = await read_printer_status(printer_manager, assignment.printer_id)
         if not state or not state.raw_data:
             logger.info(
                 "Spoolman AMS sync: printer %d not connected, skipping spool %d",
@@ -1404,7 +1404,7 @@ async def _assign_spoolman_slot_impl(
             # None (the attribute is `state`, not `printer_state`), so the
             # K-profile cascade silently skipped state.kprofiles, defaulted
             # nozzle_diameter to 0.4, and left slot_extruder unset.
-            state = printer_manager.get_status(body.printer_id)
+            state = await read_printer_status(printer_manager, body.printer_id)
             nozzle_diameter = "0.4"
             if state and state.nozzles:
                 nd = state.nozzles[0].nozzle_diameter
@@ -1672,7 +1672,7 @@ async def preview_confirmed_spool_assignment(
     local = {(b.printer_id, b.ams_id, b.tray_id): b.spoolman_spool_id for b in bindings}
     result = []
     for printer in printers:
-        state = printer_manager.get_status(printer.id)
+        state = await read_printer_status(printer_manager, printer.id)
         client = printer_manager.get_client(printer.id)
         units = state.raw_data.get("ams") if state and isinstance(state.raw_data, dict) else None
         slots = []
@@ -1711,7 +1711,7 @@ async def confirm_spool_assignment(
             raise HTTPException(404, "Printer not found")
         location_enabled = printer.spoolman_location_sync_enabled
         location_name = printer.spoolman_location
-        state = printer_manager.get_status(body.printer_id)
+        state = await read_printer_status(printer_manager, body.printer_id)
         printer_client = printer_manager.get_client(body.printer_id)
         local_rows = await db.execute(select(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.printer_id == body.printer_id))
         local = {(row.printer_id, row.ams_id, row.tray_id): row.spoolman_spool_id for row in local_rows.scalars()}
@@ -1746,11 +1746,12 @@ async def confirm_spool_assignment(
                 printer_client.assign_u1_spool(body.tray_id, body.spoolman_spool_id)
             except Exception as exc:
                 logger.warning("U1 assignment command returned an error: %s", exc)
+            verify_after = time.monotonic()
             verified = None
             for attempt in range(6):
                 if attempt:
                     await asyncio.sleep(0.4)
-                fresh = printer_manager.get_status(body.printer_id)
+                fresh = await read_printer_status(printer_manager, body.printer_id, after=verify_after)
                 if not fresh or not fresh.connected:
                     break
                 unit = next((u for u in fresh.raw_data.get("ams", []) if isinstance(u, dict) and u.get("module_type") == "snapmaker_u1"), None)

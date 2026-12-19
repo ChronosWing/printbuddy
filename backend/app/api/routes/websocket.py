@@ -4,7 +4,12 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from backend.app.core.websocket import ws_manager
 from backend.app.services.background_dispatch import background_dispatch
-from backend.app.services.printer_manager import printer_manager, printer_state_to_dict
+from backend.app.services.printer_manager import (
+    printer_manager,
+    printer_state_to_dict,
+    read_all_printer_statuses,
+    read_printer_status,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -19,7 +24,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
     try:
         # Send initial status of all printers
-        statuses = printer_manager.get_all_statuses()
+        statuses = await read_all_printer_statuses(printer_manager)
         for printer_id, state in statuses.items():
             await websocket.send_json(
                 {
@@ -51,7 +56,7 @@ async def websocket_endpoint(websocket: WebSocket):
             elif data.get("type") == "get_status":
                 printer_id = data.get("printer_id")
                 if printer_id:
-                    state = printer_manager.get_status(printer_id)
+                    state = await read_printer_status(printer_manager, printer_id)
                     if state:
                         await websocket.send_json(
                             {

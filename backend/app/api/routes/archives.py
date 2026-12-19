@@ -3730,7 +3730,7 @@ async def reprint_archive(
     """Dispatch an archived 3MF file for send/start on a printer."""
     from backend.app.models.printer import Printer
     from backend.app.services.background_dispatch import DispatchEnqueueRejected, background_dispatch
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_is_connected_async, printer_manager
 
     user, can_modify_all = auth_result
 
@@ -3756,7 +3756,7 @@ async def reprint_archive(
         raise HTTPException(404, "Printer not found")
 
     # Check printer is connected
-    if not printer_manager.is_connected(printer_id):
+    if not await printer_is_connected_async(printer_manager, printer_id):
         raise HTTPException(400, "Printer is not connected")
 
     if not archive.file_path:

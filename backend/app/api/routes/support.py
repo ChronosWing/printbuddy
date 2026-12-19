@@ -40,7 +40,7 @@ from backend.app.services.log_reader import (
     sanitize_log_content,
 )
 from backend.app.services.network_utils import get_network_interfaces
-from backend.app.services.printer_manager import printer_manager
+from backend.app.services.printer_manager import printer_manager, read_all_printer_statuses
 
 router = APIRouter(prefix="/support", tags=["support"])
 logger = logging.getLogger(__name__)
@@ -727,7 +727,7 @@ async def _collect_support_info() -> dict:
         # Printer info (anonymized - no names, IPs, or serials)
         result = await db.execute(select(Printer))
         printers = result.scalars().all()
-        statuses = printer_manager.get_all_statuses()
+        statuses = await read_all_printer_statuses(printer_manager)
 
         # Pre-load the obico per-printer enabled-list. Settings are loaded later
         # in this function (and would overwrite this key in info["settings"]),

@@ -3956,7 +3956,7 @@ async def print_library_file(
     """
     from backend.app.models.printer import Printer
     from backend.app.services.background_dispatch import DispatchEnqueueRejected, background_dispatch
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_is_connected_async, printer_manager
 
     # Use defaults if no body provided
     if body is None:
@@ -3989,7 +3989,7 @@ async def print_library_file(
         raise HTTPException(status_code=404, detail="Printer not found")
 
     # Check printer is connected
-    if not printer_manager.is_connected(printer_id):
+    if not await printer_is_connected_async(printer_manager, printer_id):
         raise HTTPException(status_code=400, detail="Printer is not connected")
 
     # Validate project exists before dispatching so a bogus ID yields 404, not a FK-constraint 500

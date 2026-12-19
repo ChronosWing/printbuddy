@@ -12,7 +12,12 @@ from backend.app.models.print_log import PrintLogEntry
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
-from backend.app.services.printer_manager import printer_manager, reported_nozzle_temperatures, supports_chamber_temp
+from backend.app.services.printer_manager import (
+    printer_manager,
+    read_all_printer_statuses,
+    reported_nozzle_temperatures,
+    supports_chamber_temp,
+)
 
 router = APIRouter(tags=["metrics"])
 
@@ -106,7 +111,7 @@ async def get_metrics(
     printer_info = {p.id: p for p in printers}
 
     # Get all connected printer statuses
-    all_statuses = printer_manager.get_all_statuses()
+    all_statuses = await read_all_printer_statuses(printer_manager)
 
     # Printer connection status
     lines.append("# HELP printbuddy_printer_connected Printer connection status (1=connected, 0=disconnected)")

@@ -104,13 +104,13 @@ async def apply_spool_to_slot_via_mqtt(
     Caller should not pass these for the empty-slot re-fire path (they'll be
     the freshly-loaded values, which is the intended fallback).
     """
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_manager, read_printer_status
 
     client = printer_manager.get_client(printer_id)
     if client is None:
         return False
 
-    state = printer_manager.get_status(printer_id)
+    state = await read_printer_status(printer_manager, printer_id)
 
     tray_type = effective_bambu_material(spool.material, spool.subtype)
     tray_sub_brands = (
@@ -1175,7 +1175,7 @@ async def list_assignments(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_VIEW_ASSIGNMENTS),
 ):
     """List spool assignments, optionally filtered by printer."""
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_manager, read_all_printer_statuses
 
     query = select(SpoolAssignment).options(
         selectinload(SpoolAssignment.spool).selectinload(Spool.k_profiles),
@@ -1190,7 +1190,7 @@ async def list_assignments(
     # Fetch all statuses in one call rather than one get_status() call per printer.
     serial_map: dict[tuple[int, int], str] = {}
     seen_printer_ids: set[int] = {a.printer_id for a in assignments}
-    all_statuses = printer_manager.get_all_statuses()
+    all_statuses = await read_all_printer_statuses(printer_manager)
     for pid in seen_printer_ids:
         state = all_statuses.get(pid)
         if state and state.raw_data:
@@ -1246,7 +1246,7 @@ async def assign_spool(
     accounting and picker filtering keep one source of truth, but it never
     attempts Bambu MQTT slot configuration.
     """
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_manager, read_printer_status
 
     # 1. Validate spool exists and is not archived
     result = await db.execute(select(Spool).options(selectinload(Spool.k_profiles)).where(Spool.id == data.spool_id))
@@ -1270,7 +1270,7 @@ async def assign_spool(
     fingerprint_type = None
     current_tray_info_idx = ""
     tray_state: int | None = None
-    state = printer_manager.get_status(data.printer_id)
+    state = await read_printer_status(printer_manager, data.printer_id)
     if not is_loaded_spool_marker and state and state.raw_data:
         if data.ams_id == 255:
             # External slot: look up tray from vt_tray by global ID
@@ -1730,7 +1730,7 @@ async def sync_weights_from_ams(
     current AMS remain% from connected printers.  This is a manual recovery
     tool — it bypasses the normal "only increase" guard.
     """
-    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.printer_manager import printer_manager, read_printer_status
 
     result = await db.execute(select(SpoolAssignment).options(selectinload(SpoolAssignment.spool)))
     assignments = list(result.scalars().all())
@@ -1751,7 +1751,7 @@ async def sync_weights_from_ams(
             skipped += 1
             continue
 
-        state = printer_manager.get_status(assignment.printer_id)
+        state = await read_printer_status(printer_manager, assignment.printer_id)
         if not state or not state.raw_data:
             logger.info(
                 "AMS weight sync: printer %d not connected, skipping spool %d",
