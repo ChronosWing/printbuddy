@@ -68,7 +68,7 @@ async def test_u1_preview_and_verified_empty_assignment(async_client: AsyncClien
     firmware.assign_u1_spool.side_effect = lambda *_: state.raw_data["ams"][0]["tray"][0].update({"spoolman_spool_id": 42, "native_spoolman": True})
     with (
         patch("backend.app.api.routes.spoolman_inventory.printer_manager.get_status", return_value=state),
-        patch("backend.app.services.spoolman_location_sync.printer_manager.get_status", return_value=state),
+        patch("backend.app.services.spoolman_location_sync.printer_manager.get_location_sync_status", return_value=state),
     ):
         preview = (await async_client.get("/api/v1/spoolman/inventory/confirmed-assignments/preview")).json()
         assert preview["printers"][0]["slots"][0]["available"] is True

@@ -1431,6 +1431,25 @@ async def _sync_u1_native_locations_from_status(printer_id: int, state: PrinterS
         logging.getLogger(__name__).exception("Could not synchronize U1 native Spoolman slots for printer %s", printer_id)
 
 
+async def _sync_cached_u1_locations_at_startup() -> None:
+    """Process initial U1 samples that arrived before Spoolman was available."""
+    from backend.app.models.printer import Printer
+
+    try:
+        async with async_session() as db:
+            printer_ids = (
+                await db.execute(
+                    select(Printer.id).where(Printer.is_active.is_(True), Printer.spoolman_location_sync_enabled.is_(True))
+                )
+            ).scalars().all()
+        for printer_id in printer_ids:
+            state = printer_manager.get_location_sync_status(printer_id, cached_only=True)
+            if state is not None:
+                await _sync_u1_native_locations_from_status(printer_id, state)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not synchronize cached U1 slots after startup")
+
+
 async def on_printer_status_change(printer_id: int, state: PrinterState):
     """Handle printer status changes - broadcast via WebSocket."""
     await _sync_u1_native_locations_from_status(printer_id, state)
@@ -6126,6 +6145,7 @@ async def lifespan(app: FastAPI):
     printer_reconnect_service.start()
 
     # Auto-connect to Spoolman if enabled
+    spoolman_ready = False
     async with async_session() as db:
         from backend.app.api.routes.settings import get_setting
 
@@ -6136,6 +6156,7 @@ async def lifespan(app: FastAPI):
             try:
                 client = await init_spoolman_client(spoolman_url)
                 if await client.health_check():
+                    spoolman_ready = True
                     logging.info("Auto-connected to Spoolman at %s", spoolman_url)
                     # Ensure the 'tag' extra field exists for RFID/UUID storage
                     field_ok = await client.ensure_tag_extra_field()
@@ -6221,7 +6242,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logging.warning("Failed to sync virtual printers: %s", e)
 
-    yield
+    native_sync_task = asyncio.create_task(_sync_cached_u1_locations_at_startup()) if spoolman_ready else None
+    try:
+        yield
+    finally:
+        if native_sync_task is not None:
+            native_sync_task.cancel()
+            await asyncio.gather(native_sync_task, return_exceptions=True)
 
     # Shutdown
     await printer_reconnect_service.stop()

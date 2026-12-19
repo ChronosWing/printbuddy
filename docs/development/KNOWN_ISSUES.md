@@ -86,6 +86,43 @@ snapshot checks and distinguishes physical IDs from synthetic tray IDs. This com
 is absent from the last reported production tag. Verify the installed version and
 run [stage B](HARDWARE_TEST_PLAN.md) before classifying recurrence as a regression.
 
+## Phase 6 candidate lost health after startup
+
+On 2026-12-19, the 7ef039ea preview passed an isolated startup against a
+restored database with networking disabled. In production it reached the end
+of initialization and sent WebSocket status for three printers. The health
+probe later timed out and Docker marked the container unhealthy. Rollback
+restored v0.2.5.3-u1.2 and its database. The restored build took about 68
+seconds to finish startup. The candidate's final Docker probe output and
+watchdog stack were unavailable after container removal.
+
+**Confirmed source defect.** The candidate's U1 status callback called native
+synchronization before status deduplication. The service read status through
+Moonraker's synchronous polling path, which emitted another callback. This
+could repeat even when assignments were unchanged. The failed deployment's
+retained database confirmed U1 location sync was enabled and native rows had
+been mirrored. Reconciliation could also poll Moonraker while examining
+firmware-owned bindings.
+
+**Runtime attribution remains provisional.** The feedback loop can block the
+event loop and is consistent with the observed health timeout. The exact
+stalled call was not captured. Both images logged a Spoolman read error before
+successful auto-connect. Those requests use async I/O and reconciliation
+catches the error. The errors alone do not establish the cause of the stall.
+The isolated rehearsal could not exercise the live callback path.
+
+**Correction.** Native synchronization uses the delivered sample and cached
+status. Missing, disconnected, stale or superseded Moonraker samples cannot
+replace the mirror. A per-printer lock covers mirror commit and reconciliation.
+An unchanged binding avoids reconciliation. A background startup pass picks up
+fresh U1 samples received before Spoolman connected. Existing completeness,
+ownership, location-clear and native deduction safeguards remain in place.
+
+Before a future authorized cutover, retain timestamped health output, Docker
+stderr and any watchdog stacks before cleanup. Separate a bounded startup
+window from a post-start stability check and allow rollback readiness to
+cover the observed startup time.
+
 ## Development reproduction and open questions
 
 The following independent checks remain pending.

@@ -1,5 +1,7 @@
 """Location synchronization follows committed slot bindings, never weight state."""
 
+import asyncio
+import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -8,6 +10,8 @@ import pytest
 
 from backend.app.models.printer import Printer
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+from backend.app.services.printer_manager import printer_manager
+from backend.app.services.printer_providers.moonraker import MoonrakerPrinterClient
 from backend.app.services.spoolman import SpoolmanClient
 from backend.app.services.spoolman_location_sync import reconcile_spool_locations, sync_native_spool_slots
 
@@ -320,7 +324,11 @@ async def test_u1_status_path_discovers_replaces_and_reconnects_native_spools(db
 
     spoolman.get_spool.side_effect = get_spool
     spoolman.set_spool_location.side_effect = set_location
-    state = SimpleNamespace(connected=True, raw_data={"ams": u1_snapshot([42, None, None, None])})
+    moonraker = MoonrakerPrinterClient("http://u1.invalid", printer_model="Snapmaker U1")
+    state = moonraker.state
+    state.connected = True
+    state.status_sample_at = time.monotonic()
+    state.raw_data = {"ams": u1_snapshot([42, None, None, None])}
 
     @asynccontextmanager
     async def session():
@@ -329,9 +337,10 @@ async def test_u1_status_path_discovers_replaces_and_reconnects_native_spools(db
     with (
         patch.object(main, "async_session", session),
         patch.object(main, "get_spoolman_client", AsyncMock(return_value=spoolman)),
-        patch("backend.app.services.spoolman_location_sync.printer_manager.get_status", return_value=state),
+        patch.object(printer_manager, "_clients", {1: moonraker}),
+        patch.object(moonraker, "request_status_update", side_effect=AssertionError("unexpected Moonraker poll")) as poll,
     ):
-        await main._sync_u1_native_locations_from_status(1, state)
+        await main._sync_cached_u1_locations_at_startup()
         assert locations[42] == "U1"
         assert spoolman.set_spool_location.await_count == 1
         with patch("backend.app.services.spoolman_location_sync.reconcile_spool_locations", new_callable=AsyncMock) as reconcile:
@@ -351,6 +360,7 @@ async def test_u1_status_path_discovers_replaces_and_reconnects_native_spools(db
         await main._sync_u1_native_locations_from_status(1, state)
         assert locations[43] == "U1"
         assert spoolman.set_spool_location.await_count == 3
+        poll.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -359,8 +369,12 @@ async def test_u1_incomplete_or_malformed_native_snapshot_cannot_clear(db_sessio
 
     await add_printer(db_session, 1, "U1", provider="klipper")
     spoolman = client(None)
-    state = SimpleNamespace(connected=True, raw_data={"ams": u1_snapshot([42, None, None, None])})
-    with patch("backend.app.services.spoolman_location_sync.printer_manager.get_status", return_value=state):
+    moonraker = MoonrakerPrinterClient("http://u1.invalid", printer_model="Snapmaker U1")
+    state = moonraker.state
+    state.connected = True
+    state.status_sample_at = time.monotonic()
+    state.raw_data = {"ams": u1_snapshot([42, None, None, None])}
+    with patch.object(printer_manager, "_clients", {1: moonraker}):
         await sync_native_spool_slots(db_session, spoolman, 1, state.raw_data["ams"])
         spoolman.set_spool_location.reset_mock()
         for bad in (
@@ -404,3 +418,78 @@ async def test_replacement_clears_previous_and_assigns_new_spool(db_session):
     assert spoolman.set_spool_location.await_count == 2
     spoolman.set_spool_location.assert_any_await(42, None)
     spoolman.set_spool_location.assert_any_await(43, "P1S")
+
+
+@pytest.mark.asyncio
+async def test_u1_native_sync_serializes_overlaps_and_discards_superseded_samples(db_session):
+    from sqlalchemy import text
+
+    await add_printer(db_session, 1, "U1", provider="klipper")
+    spoolman = client(None)
+    moonraker = MoonrakerPrinterClient("http://u1.invalid", printer_model="Snapmaker U1")
+    moonraker.state.connected = True
+    moonraker.state.status_sample_at = time.monotonic()
+    first = u1_snapshot([42, None, None, None])
+    intermediate = u1_snapshot([43, None, None, None])
+    latest = u1_snapshot([44, None, None, None])
+    moonraker.state.raw_data = {"ams": first}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    reconciled = []
+
+    async def reconcile(_db, _spoolman, affected, *, cached_only):
+        assert cached_only
+        reconciled.append(affected)
+        if len(reconciled) == 1:
+            entered.set()
+            await release.wait()
+
+    with (
+        patch.object(printer_manager, "_clients", {1: moonraker}),
+        patch.object(moonraker, "request_status_update", side_effect=AssertionError("unexpected Moonraker poll")),
+        patch("backend.app.services.spoolman_location_sync.reconcile_spool_locations", side_effect=reconcile),
+    ):
+        first_task = asyncio.create_task(sync_native_spool_slots(db_session, spoolman, 1, first))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        moonraker.state.raw_data = {"ams": intermediate}
+        second_task = asyncio.create_task(sync_native_spool_slots(db_session, spoolman, 1, intermediate))
+        await asyncio.sleep(0)
+        moonraker.state.raw_data = {"ams": latest}
+        final_task = asyncio.create_task(sync_native_spool_slots(db_session, spoolman, 1, latest))
+        await asyncio.sleep(0)
+        assert reconciled == [{42}]
+        release.set()
+        await asyncio.gather(first_task, second_task, final_task)
+        await sync_native_spool_slots(db_session, spoolman, 1, latest)
+
+    assert reconciled == [{42}, {42, 44}]
+    assert (await db_session.execute(text("SELECT spool_id FROM spoolman_native_slots"))).scalars().all() == [44]
+
+
+@pytest.mark.asyncio
+async def test_stale_u1_snapshot_cannot_change_native_mirror_or_clear_location(db_session):
+    from sqlalchemy import text
+
+    await add_printer(db_session, 1, "U1", provider="klipper")
+    spoolman = client(None)
+    moonraker = MoonrakerPrinterClient("http://u1.invalid", printer_model="Snapmaker U1")
+    moonraker.state.connected = True
+    moonraker.state.status_sample_at = time.monotonic()
+    assigned = u1_snapshot([42, None, None, None])
+    moonraker.state.raw_data = {"ams": assigned}
+
+    with (
+        patch.object(printer_manager, "_clients", {1: moonraker}),
+        patch.object(moonraker, "request_status_update", side_effect=AssertionError("unexpected Moonraker poll")),
+    ):
+        await sync_native_spool_slots(db_session, spoolman, 1, assigned)
+        spoolman.get_spool.reset_mock()
+        spoolman.set_spool_location.reset_mock()
+        cleared = u1_snapshot([None, None, None, None])
+        moonraker.state.raw_data = {"ams": cleared}
+        moonraker.state.status_sample_at = time.monotonic() - 61
+        await sync_native_spool_slots(db_session, spoolman, 1, cleared)
+        await reconcile_spool_locations(db_session, spoolman, {42})
+        spoolman.get_spool.assert_not_awaited()
+        spoolman.set_spool_location.assert_not_awaited()
+        assert (await db_session.execute(text("SELECT spool_id FROM spoolman_native_slots"))).scalars().all() == [42]

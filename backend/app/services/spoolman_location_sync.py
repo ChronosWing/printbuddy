@@ -13,6 +13,7 @@ from backend.app.services.spoolman import SpoolmanClient
 
 logger = logging.getLogger(__name__)
 _spool_locks: dict[int, asyncio.Lock] = {}
+_native_slot_locks: dict[int, asyncio.Lock] = {}
 
 
 def _complete_slot_snapshot(state) -> bool:
@@ -43,9 +44,9 @@ def _complete_slot_snapshot(state) -> bool:
     return True
 
 
-def _native_spool_ids(printer_id: int) -> set[int]:
+def _native_spool_ids(printer_id: int, *, cached_only: bool) -> set[int]:
     """Read firmware-owned IDs only from connected printer status."""
-    state = printer_manager.get_status(printer_id)
+    state = printer_manager.get_location_sync_status(printer_id, cached_only=cached_only)
     if not state or not state.connected or not state.raw_data:
         return set()
     ams = state.raw_data.get("ams", [])
@@ -66,7 +67,9 @@ def _native_spool_ids(printer_id: int) -> set[int]:
     return ids
 
 
-async def reconcile_spool_locations(db: AsyncSession, client: SpoolmanClient, spool_ids: set[int]) -> None:
+async def reconcile_spool_locations(
+    db: AsyncSession, client: SpoolmanClient, spool_ids: set[int], *, cached_only: bool = False
+) -> None:
     """Recheck committed bindings under a per-spool lock before each location PATCH.
 
     Ambiguous locations and unavailable native-printer state fail closed. The
@@ -95,11 +98,13 @@ async def reconcile_spool_locations(db: AsyncSession, client: SpoolmanClient, sp
                 native_bound_ids = set(native_rows.scalars().all())
                 bound_ids.update(native_bound_ids)
                 for printer in printers:
-                    if spool_id in _native_spool_ids(printer.id):
+                    if spool_id in _native_spool_ids(printer.id, cached_only=cached_only):
                         bound_ids.add(printer.id)
                 bound_printers = [printer for printer in printers if printer.id in bound_ids]
                 if any(
-                    not (state := printer_manager.get_status(printer_id)) or not state.connected or not state.raw_data
+                    not (state := printer_manager.get_location_sync_status(printer_id, cached_only=cached_only))
+                    or not state.connected
+                    or not state.raw_data
                     for printer_id in native_bound_ids
                 ):
                     logger.info("Deferring spool %s location update while a native printer is disconnected", spool_id)
@@ -131,7 +136,7 @@ async def reconcile_spool_locations(db: AsyncSession, client: SpoolmanClient, sp
                         continue
                     owner_printer = next((printer for printer in printers if printer.id == owner_row.printer_id), None)
                     if owner_printer is not None:
-                        state = printer_manager.get_status(owner_printer.id)
+                        state = printer_manager.get_location_sync_status(owner_printer.id, cached_only=cached_only)
                         if not _complete_slot_snapshot(state):
                             logger.info(
                                 "Deferring spool %s location clear without a complete printer slot snapshot", spool_id
@@ -145,7 +150,7 @@ async def reconcile_spool_locations(db: AsyncSession, client: SpoolmanClient, sp
                             "fluidd",
                         }:
                             continue
-                        state = printer_manager.get_status(printer.id)
+                        state = printer_manager.get_location_sync_status(printer.id, cached_only=cached_only)
                         if not state or not state.connected or not state.raw_data:
                             uncertain = True
                             break
@@ -195,10 +200,26 @@ async def reconcile_spool_locations(db: AsyncSession, client: SpoolmanClient, sp
 
 async def sync_native_spool_slots(db: AsyncSession, client: SpoolmanClient, printer_id: int, ams_data: list) -> None:
     """Mirror a complete native firmware slot snapshot without treating disconnects as removals."""
-    state = printer_manager.get_status(printer_id)
-    if not state or not state.connected or not isinstance(ams_data, list):
+    if not isinstance(ams_data, list):
         return
     u1_units = [unit for unit in ams_data if isinstance(unit, dict) and unit.get("module_type") == "snapmaker_u1"]
+    # Hold the lock across both the mirror commit and location reconciliation.
+    # A newer snapshot can replace a queued callback while it waits for the lock.
+    async with _native_slot_locks.setdefault(printer_id, asyncio.Lock()):
+        await _sync_native_spool_slots(db, client, printer_id, ams_data, u1_units)
+
+
+async def _sync_native_spool_slots(
+    db: AsyncSession, client: SpoolmanClient, printer_id: int, ams_data: list, u1_units: list
+) -> None:
+    def snapshot_is_current() -> bool:
+        state = printer_manager.get_location_sync_status(printer_id, cached_only=bool(u1_units))
+        if state is None or not state.connected:
+            return False
+        return not u1_units or (isinstance(state.raw_data, dict) and state.raw_data.get("ams") is ams_data)
+
+    if not snapshot_is_current():
+        return
     if u1_units:
         if len(ams_data) != 1 or len(u1_units) != 1:
             return
@@ -254,7 +275,9 @@ async def sync_native_spool_slots(db: AsyncSession, client: SpoolmanClient, prin
     # Empty toolheads have no mirror row; compare only physical assignments.
     if previous == {slot: spool_id for slot, spool_id in slots.items() if spool_id}:
         return
-    affected = set(previous.values()) | set(slots.values())
+    if u1_units and not snapshot_is_current():
+        return
+    affected = set(previous.values()) | {spool_id for spool_id in slots.values() if spool_id}
     await db.execute(
         text("DELETE FROM spoolman_native_slots WHERE printer_id = :printer_id"),
         {"printer_id": printer_id},
@@ -268,4 +291,4 @@ async def sync_native_spool_slots(db: AsyncSession, client: SpoolmanClient, prin
                 {"printer_id": printer_id, "ams_id": ams_id, "tray_id": tray_id, "spool_id": spool_id},
             )
     await db.commit()
-    await reconcile_spool_locations(db, client, affected)
+    await reconcile_spool_locations(db, client, affected, cached_only=bool(u1_units))

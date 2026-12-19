@@ -60,6 +60,7 @@ class MoonrakerPrinterState:
     ams_extruder_map: dict[str, int] = field(default_factory=dict)
     fila_switch: FilaSwitchState = field(default_factory=FilaSwitchState)
     last_ams_update: float = 0.0
+    status_sample_at: float | None = None
     printable_objects: dict[str, str] = field(default_factory=dict)
     cooling_fan_speed: int | None = None
     big_fan1_speed: int | None = None
@@ -1541,6 +1542,7 @@ class MoonrakerPrinterClient:
         return True
 
     def connect(self) -> None:
+        self.state.status_sample_at = None
         if self._is_snapmaker_u1():
             self.state.chamber_light = None
         last_exc: Exception | None = None
@@ -1732,6 +1734,7 @@ class MoonrakerPrinterClient:
         self.state.temperatures = _moonraker_temperatures(status)
         self._apply_snapmaker_u1_status(status)
         _apply_moonraker_fans(self.state, status)
+        self.state.status_sample_at = time.monotonic()
         self._emit_status_callbacks(previous_state)
         self._last_state = self.state.state
         self._has_status_sample = True

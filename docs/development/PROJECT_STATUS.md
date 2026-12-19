@@ -50,6 +50,23 @@ the correction with one final adjustment. All four U1 dashboard slot cards now
 stretch to the same height while retaining their existing grid and styling.
 Seven focused U1 dashboard tests passed after the adjustment.
 
-**Hold release.** Phase 6 stages A–G are pending. Compare sanitized physical unload reports against the fixture
-results after establishing isolation. Follow the [hardware plan](HARDWARE_TEST_PLAN.md)
-before validating live location sync, scanner, assignments and touchscreen.
+## Phase 6 cutover findings and U1 synchronization correction
+
+Preview 7ef039ea passed the isolated startup rehearsal. The live candidate
+completed startup and sent initial WebSocket status for three printers before
+its health requests timed out. Rollback restored v0.2.5.3-u1.2 and passed
+health and SQLite integrity checks. Live hardware validation has not begun.
+
+The native status callback could synchronously poll Moonraker via the location
+sync service and emit another status callback. The correction consumes fresh
+cached samples and serializes native work per printer. It processes the initial
+cache after Spoolman startup on a background task. See [known issues](KNOWN_ISSUES.md)
+for the confirmed feedback path and the limits of the runtime evidence.
+
+Focused validation passed 114 backend tests across location sync, status
+broadcast, confirmed assignment, native inventory and the Moonraker provider.
+Ruff lint and diff checks passed. No live validation was performed.
+
+**Hold release and cutover.** Review the corrected preview and preserve diagnostics
+before any future authorized deployment. Follow the [hardware plan](HARDWARE_TEST_PLAN.md)
+for Phase 6. The candidate's exact runtime stall frame is still unknown.

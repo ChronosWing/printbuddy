@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import traceback
 from collections.abc import Callable
 
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.models.printer import Printer
 from backend.app.services.bambu_mqtt import BambuMQTTClient, MQTTLogEntry, PrinterState, get_stage_name
 from backend.app.services.printer_providers.factory import create_printer_client, normalize_provider
+from backend.app.services.printer_providers.moonraker import MoonrakerPrinterClient
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,7 @@ def reported_nozzle_temperatures(temperatures: dict[str, object]) -> tuple[tuple
 # Replacing a client can synchronously wait for its network thread. Keep that
 # teardown bounded so a failed device connection cannot freeze the API loop.
 REPLACEMENT_DISCONNECT_TIMEOUT_SECONDS = 2.0
+LOCATION_SYNC_MOONRAKER_MAX_AGE_SECONDS = 60.0
 
 # Models that have a real chamber temperature sensor
 # Based on Home Assistant Bambu Lab integration
@@ -498,6 +501,23 @@ class PrinterManager:
             client.check_staleness()
             return client.state
         return None
+
+    def get_location_sync_status(self, printer_id: int, *, cached_only: bool = False) -> PrinterState | None:
+        """Read Moonraker status without polling or emitting another status event."""
+        client = self._clients.get(printer_id)
+        if isinstance(client, MoonrakerPrinterClient):
+            state = client.state
+            sampled_at = state.status_sample_at
+            if not state.connected or sampled_at is None:
+                return None
+            if time.monotonic() - sampled_at > LOCATION_SYNC_MOONRAKER_MAX_AGE_SECONDS:
+                return None
+            return state
+        if cached_only:
+            if client is None or (isinstance(client, BambuMQTTClient) and client.is_stale()):
+                return None
+            return client.state
+        return self.get_status(printer_id)
 
     def get_model(self, printer_id: int) -> str | None:
         """Get the cached model for a printer."""
