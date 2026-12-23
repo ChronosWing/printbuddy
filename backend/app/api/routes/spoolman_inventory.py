@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response
 from fastapi.responses import JSONResponse
@@ -43,6 +43,7 @@ from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.models.user import User
 from backend.app.schemas.spool import SpoolKProfileBase
 from backend.app.schemas.spoolman import SpoolmanFilamentPatch, SpoolmanSlotAssignmentEnriched
+from backend.app.services.bambu_mqtt import BambuMQTTClient
 from backend.app.services.printer_manager import printer_manager, read_all_printer_statuses, read_printer_status
 from backend.app.services.spoolman import (
     SpoolmanClient,
@@ -52,7 +53,11 @@ from backend.app.services.spoolman import (
     get_spoolman_client,
     init_spoolman_client,
 )
-from backend.app.services.spoolman_location_sync import reconcile_spool_locations
+from backend.app.services.spoolman_location_sync import (
+    mirror_verified_native_return,
+    native_return_guard,
+    reconcile_spool_locations,
+)
 from backend.app.services.spoolman_tracking import get_fallback_spool_tag_for_slot
 from backend.app.utils.filament_ids import (
     MATERIAL_TEMPS,
@@ -69,9 +74,19 @@ SPOOLMAN_DUAL_EXTERNAL_TRAY_IDS = {0, 1}
 
 router = APIRouter(prefix="/spoolman/inventory", tags=["spoolman-inventory"])
 
-# Serializes the new confirmed workflow without changing legacy assignment calls.
+# Shared by assignment and return writes. Acquire spool, printer, then slot.
 _confirmed_slot_locks: dict[tuple[int, int, int], asyncio.Lock] = {}
 _confirmed_spool_locks: dict[int, asyncio.Lock] = {}
+_confirmed_printer_locks: dict[int, asyncio.Lock] = {}
+
+
+@asynccontextmanager
+async def _binding_write_lock(spool_id: int, printer_id: int, ams_id: int, tray_id: int):
+    spool_lock = _confirmed_spool_locks.setdefault(spool_id, asyncio.Lock())
+    printer_lock = _confirmed_printer_locks.setdefault(printer_id, asyncio.Lock())
+    slot_lock = _confirmed_slot_locks.setdefault((printer_id, ams_id, tray_id), asyncio.Lock())
+    async with spool_lock, printer_lock, slot_lock:
+        yield
 
 
 # Cache the last successful health-check timestamp to avoid a round-trip on
@@ -526,6 +541,8 @@ async def _stored_spool_assignments(db: AsyncSession, spool_id: int) -> list[dic
         {
             "printer_id": slot.printer_id,
             "printer_name": name,
+            "ams_id": slot.ams_id,
+            "tray_id": slot.tray_id,
             "destination_label": (
                 f"External slot {slot.tray_id + 1}"
                 if slot.ams_id == 255
@@ -538,6 +555,8 @@ async def _stored_spool_assignments(db: AsyncSession, spool_id: int) -> list[dic
         {
             "printer_id": slot.printer_id,
             "printer_name": name,
+            "ams_id": slot.ams_id,
+            "tray_id": slot.tray_id,
             "destination_label": f"E{slot.tray_id}",
             "source": "firmware_mirror",
         }
@@ -1606,8 +1625,7 @@ async def assign_spoolman_slot(
     user: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ) -> dict:
     """Preserve the existing API while serializing writes to each destination."""
-    slot_lock = _confirmed_slot_locks.setdefault((body.printer_id, body.ams_id, body.tray_id), asyncio.Lock())
-    async with slot_lock:
+    async with _binding_write_lock(body.spoolman_spool_id, body.printer_id, body.ams_id, body.tray_id):
         return await _assign_spoolman_slot_impl(body, db, user)
 
 
@@ -1622,7 +1640,8 @@ class ConfirmedSpoolAssignment(BaseModel):
 
 
 def _confirmed_slot(
-    printer: Printer, state, client, ams_id: int, tray_id: int, local: dict, *, requested_spool_id: int | None = None
+    printer: Printer, state, client, ams_id: int, tray_id: int, local: dict, *,
+    requested_spool_id: int | None = None, native_supported: bool | None = None,
 ) -> dict:
     """Describe one reported destination; unknown occupancy fails closed."""
     reason = None
@@ -1637,7 +1656,9 @@ def _confirmed_slot(
     if is_u1:
         if unit.get("native_spoolman_snapshot_complete") is not True:
             reason = "U1 toolhead snapshot is incomplete"
-        elif not client or not getattr(client, "supports_u1_spool_assignment", lambda: False)():
+        elif not client or not (
+            native_supported if native_supported is not None else getattr(client, "supports_u1_spool_assignment", lambda: False)()
+        ):
             reason = "SET_SPOOL_ID is unavailable in the connected firmware"
     elif printer.provider not in (None, "", "bambu"):
         reason = "This printer has no verified assignment mechanism"
@@ -1683,6 +1704,7 @@ def _confirmed_slot(
         "ams_id": ams_id, "tray_id": tray_id,
         "label": f"T{tray_id}" if is_u1 else f"External slot {tray_id}" if ams_id == 255 else f"AMS {ams_id} · slot {tray_id}",
         "current_spool_id": physical_id,
+        "tray_state": tray.get("state") if tray else None,
         "fingerprint": fingerprint,
         "replacement_required": physical_id is not None,
         **(
@@ -1742,9 +1764,7 @@ async def confirm_spool_assignment(
         spool = await client.get_spool(body.spoolman_spool_id)
     if spool.get("archived") or spool.get("archived_at"):
         raise HTTPException(409, "Archived spools cannot be assigned")
-    slot_lock = _confirmed_slot_locks.setdefault((body.printer_id, body.ams_id, body.tray_id), asyncio.Lock())
-    spool_lock = _confirmed_spool_locks.setdefault(body.spoolman_spool_id, asyncio.Lock())
-    async with spool_lock, slot_lock:
+    async with _binding_write_lock(body.spoolman_spool_id, body.printer_id, body.ams_id, body.tray_id):
         printer = await db.get(Printer, body.printer_id)
         if not printer or not printer.is_active:
             raise HTTPException(404, "Printer not found")
@@ -1850,6 +1870,196 @@ async def confirm_spool_assignment(
         return {"outcome": "partial_success", "printer_side": printer_side, "printbuddy": "saved", "location": location}
 
 
+class SpoolReturnBinding(BaseModel):
+    spoolman_spool_id: int = Field(gt=0)
+    printer_id: int = Field(gt=0)
+    ams_id: int = Field(ge=0, le=255)
+    tray_id: int = Field(ge=0, le=3)
+
+
+class ConfirmedSpoolReturn(SpoolReturnBinding):
+    expected_slot_fingerprint: str
+    removal_acknowledged: bool = False
+
+
+async def _return_preview(db: AsyncSession, binding: SpoolReturnBinding) -> dict:
+    printer = await db.get(Printer, binding.printer_id)
+    if not printer or not printer.is_active:
+        raise HTTPException(404, "Printer not found")
+    local = await db.scalar(
+        select(SpoolmanSlotAssignment).where(
+            SpoolmanSlotAssignment.printer_id == printer.id,
+            SpoolmanSlotAssignment.ams_id == binding.ams_id,
+            SpoolmanSlotAssignment.tray_id == binding.tray_id,
+        )
+    )
+    client = printer_manager.get_client(printer.id)
+    native_supported = await asyncio.to_thread(getattr(client, "supports_u1_spool_assignment", lambda: False))
+    state = await read_printer_status(printer_manager, printer.id, after=time.monotonic())
+    if printer_manager.get_client(printer.id) is not client or (isinstance(client, BambuMQTTClient) and client.is_stale()):
+        state = None
+    slot = _confirmed_slot(
+        printer, state, client, binding.ams_id, binding.tray_id,
+        {(printer.id, binding.ams_id, binding.tray_id): local.spoolman_spool_id if local else None},
+        requested_spool_id=binding.spoolman_spool_id, native_supported=native_supported,
+    )
+    reason = slot["reason"]
+    if slot["current_spool_id"] != binding.spoolman_spool_id:
+        reason = reason or "The selected spool is no longer assigned to this slot"
+    native = slot["mechanism"] == "u1_native"
+    if native:
+        trays = _u1_return_trays(state)
+        if trays is None:
+            reason = reason or "U1 toolhead snapshot is incomplete"
+        elif slot.get("u1_presence") != "absent":
+            reason = reason or "The U1 must report this toolhead as unloaded"
+    if slot["mechanism"] == "bambu":
+        # State 10 still indicates a physically present AMS spool. A reported
+        # external holder may be sensorless, so require the user's confirmation.
+        tray_state = slot["tray_state"]
+        if tray_state is not None:
+            tray_state = _safe_int(tray_state, -1)
+        if binding.ams_id == SPOOLMAN_EXTERNAL_AMS_ID:
+            if tray_state not in (None, 9):
+                reason = reason or "The printer has not reported this external feed as ready for removal"
+        elif tray_state != 9:
+            reason = reason or "The AMS must report this slot as physically empty"
+    label = (
+        f"E{binding.tray_id}" if native
+        else f"External slot {binding.tray_id + 1}" if binding.ams_id == SPOOLMAN_EXTERNAL_AMS_ID
+        else f"AMS {binding.ams_id} · slot {binding.tray_id + 1}"
+    )
+    fingerprint = json.dumps(
+        [
+            binding.model_dump(include=set(SpoolReturnBinding.model_fields)),
+            slot["fingerprint"],
+            (local.id, local.assigned_at) if local and not native else None,
+            printer.spoolman_location_sync_enabled,
+        ],
+        default=str,
+    )
+    return {
+        "printer_name": printer.name, "label": label,
+        "fingerprint": fingerprint, "available": reason is None, "reason": reason,
+        "firmware_rfid_warning": native, "location_enabled": printer.spoolman_location_sync_enabled,
+    }
+
+
+@router.get("/confirmed-returns/preview")
+async def preview_spool_return(
+    printer_id: int = Query(..., gt=0),
+    ams_id: int = Query(..., ge=0, le=255),
+    tray_id: int = Query(..., ge=0, le=3),
+    spoolman_spool_id: int = Query(..., gt=0),
+    db: AsyncSession = Depends(get_db),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_READ),
+) -> dict:
+    binding = SpoolReturnBinding(printer_id=printer_id, ams_id=ams_id, tray_id=tray_id, spoolman_spool_id=spoolman_spool_id)
+    return await _return_preview(db, binding)
+
+
+def _u1_return_trays(state) -> dict[int, dict] | None:
+    if not state or not state.connected or not isinstance(state.raw_data, dict):
+        return None
+    units = state.raw_data.get("ams")
+    if not isinstance(units, list) or len(units) != 1 or not isinstance(units[0], dict):
+        return None
+    unit = units[0]
+    if unit.get("id") != 0 or unit.get("module_type") != "snapmaker_u1" or unit.get("native_spoolman_snapshot_complete") is not True:
+        return None
+    trays = unit.get("tray")
+    if not isinstance(trays, list) or len(trays) != 4:
+        return None
+    by_id = {}
+    for tray in trays:
+        if not isinstance(tray, dict) or type(tray.get("id")) is not int or tray.get("u1_assignment_known") is not True:
+            return None
+        if "spoolman_spool_id" not in tray:
+            return None
+        spool_id = tray["spoolman_spool_id"]
+        if (spool_id is not None and (type(spool_id) is not int or spool_id <= 0)) or tray.get("native_spoolman") is not (spool_id is not None):
+            return None
+        by_id[tray["id"]] = tray
+    return by_id if by_id.keys() == {0, 1, 2, 3} else None
+
+
+async def _observe_u1_return(binding: SpoolReturnBinding, after: float) -> list | None:
+    for attempt in range(6):
+        if attempt:
+            await asyncio.sleep(0.4)
+        state = await read_printer_status(printer_manager, binding.printer_id, after=after)
+        if not state or not state.connected:
+            return None
+        trays = _u1_return_trays(state)
+        if trays is not None and trays[binding.tray_id]["spoolman_spool_id"] is None:
+            return state.raw_data["ams"]
+    return None
+
+
+@router.post("/confirmed-returns")
+async def confirm_spool_return(
+    body: ConfirmedSpoolReturn,
+    db: AsyncSession = Depends(get_db),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
+) -> dict:
+    if not body.removal_acknowledged:
+        raise HTTPException(409, "Confirm that you physically removed the spool")
+    client = await _get_client(db)
+    async with (
+        _binding_write_lock(body.spoolman_spool_id, body.printer_id, body.ams_id, body.tray_id),
+        native_return_guard(body.printer_id),
+    ):
+        preview = await _return_preview(db, body)
+        if not preview["available"]:
+            raise HTTPException(409, preview["reason"])
+        if preview["fingerprint"] != body.expected_slot_fingerprint:
+            raise HTTPException(409, "Printer slot changed; refresh the return preview")
+
+        mirror = "not_applicable"
+        if preview["firmware_rfid_warning"]:
+            printer_client = printer_manager.get_client(body.printer_id)
+            if printer_client is None:
+                raise HTTPException(409, "Printer disconnected; refresh the return preview")
+            try:
+                await printer_client.clear_u1_spool(body.tray_id)
+            except Exception:
+                # A transport failure can follow an accepted command. Observe only.
+                logger.warning("U1 spool clear returned an error; checking firmware", exc_info=True)
+            verified = await _observe_u1_return(body, time.monotonic())
+            if verified is None:
+                return {"assignment": "unverified", "mirror": "unchanged", "location": "unchanged"}
+            try:
+                mirror = "saved" if await mirror_verified_native_return(db, body.printer_id, body.tray_id, body.spoolman_spool_id, verified) else "pending"
+            except Exception:
+                await db.rollback()
+                logger.exception("U1 return verified but native mirror update failed")
+                mirror = "pending"
+        else:
+            removed = await db.execute(
+                delete(SpoolmanSlotAssignment).where(
+                    SpoolmanSlotAssignment.printer_id == body.printer_id,
+                    SpoolmanSlotAssignment.ams_id == body.ams_id,
+                    SpoolmanSlotAssignment.tray_id == body.tray_id,
+                    SpoolmanSlotAssignment.spoolman_spool_id == body.spoolman_spool_id,
+                )
+            )
+            if removed.rowcount != 1:
+                await db.rollback()
+                raise HTTPException(409, "Slot assignment changed; refresh the return preview")
+            await db.commit()
+
+        location = "disabled"
+        if preview["location_enabled"]:
+            location = "deferred"
+            if mirror != "pending":
+                external_tray = body.tray_id if body.ams_id == SPOOLMAN_EXTERNAL_AMS_ID else None
+                result = await reconcile_spool_locations(
+                    db, client, {body.spoolman_spool_id}, cached_only=True, returned_from=(body.printer_id, external_tray)
+                )
+                location = result.get(body.spoolman_spool_id, "deferred")
+        return {"assignment": "removed", "mirror": mirror, "location": location}
+
+
 @router.delete("/slot-assignments/{spoolman_spool_id}")
 async def unassign_spoolman_slot(
     spoolman_spool_id: int = Path(..., gt=0),
@@ -1862,17 +2072,27 @@ async def unassign_spoolman_slot(
     """
     client = await _get_client(db)
 
-    try:
-        await db.execute(
-            delete(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.spoolman_spool_id == spoolman_spool_id)
-        )
-        await db.commit()
-    except Exception as exc:
-        await db.rollback()
-        logger.error("Failed to delete slot assignment: %s", exc)
-        raise HTTPException(status_code=500, detail="Failed to remove slot assignment") from exc
+    async with _confirmed_spool_locks.setdefault(spoolman_spool_id, asyncio.Lock()), AsyncExitStack() as stack:
+        keys = (
+            await db.execute(
+                select(SpoolmanSlotAssignment.printer_id, SpoolmanSlotAssignment.ams_id, SpoolmanSlotAssignment.tray_id)
+                .where(SpoolmanSlotAssignment.spoolman_spool_id == spoolman_spool_id)
+                .order_by(SpoolmanSlotAssignment.printer_id, SpoolmanSlotAssignment.ams_id, SpoolmanSlotAssignment.tray_id)
+            )
+        ).all()
+        for key in keys:
+            await stack.enter_async_context(_confirmed_slot_locks.setdefault(tuple(key), asyncio.Lock()))
+        try:
+            await db.execute(
+                delete(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.spoolman_spool_id == spoolman_spool_id)
+            )
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.error("Failed to delete slot assignment: %s", exc)
+            raise HTTPException(status_code=500, detail="Failed to remove slot assignment") from exc
 
-    await reconcile_spool_locations(db, client, {spoolman_spool_id})
+        await reconcile_spool_locations(db, client, {spoolman_spool_id})
 
     # Fetch the spool from Spoolman to return in InventorySpool format.
     # If the spool no longer exists in Spoolman, the local unassignment still succeeded.

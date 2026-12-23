@@ -2763,7 +2763,22 @@ export interface SpoolLookupAssignment {
   printer_id: number;
   printer_name: string;
   destination_label: string;
+  ams_id?: number;
+  tray_id?: number;
   source: 'printbuddy' | 'firmware_mirror';
+}
+
+export interface SpoolReturnBinding {
+  printer_id: number;
+  ams_id: number;
+  tray_id: number;
+  spoolman_spool_id: number;
+}
+
+export interface SpoolReturnResult {
+  assignment: 'removed' | 'unverified';
+  mirror: 'saved' | 'pending' | 'unchanged' | 'not_applicable';
+  location: 'cleared' | 'preserved' | 'deferred' | 'failed' | 'disabled' | 'unchanged';
 }
 
 export interface InventorySpool {
@@ -5489,6 +5504,12 @@ export const api = {
     request<InventorySpool[]>(`/spoolman/inventory/spools?include_archived=${includeArchived}`),
   getSpoolmanInventorySpool: (id: number) =>
     request<InventorySpool>(`/spoolman/inventory/spools/${id}`),
+  previewSpoolReturn: ({ printer_id, ams_id, tray_id, spoolman_spool_id }: SpoolReturnBinding) =>
+    request<{ printer_name: string; label: string; fingerprint: string; available: boolean; reason: string | null; firmware_rfid_warning: boolean; location_enabled: boolean }>(
+      `/spoolman/inventory/confirmed-returns/preview?printer_id=${printer_id}&ams_id=${ams_id}&tray_id=${tray_id}&spoolman_spool_id=${spoolman_spool_id}`,
+    ),
+  confirmSpoolReturn: (data: SpoolReturnBinding & { expected_slot_fingerprint: string; removal_acknowledged: boolean }) =>
+    request<SpoolReturnResult>('/spoolman/inventory/confirmed-returns', { method: 'POST', body: JSON.stringify(data) }),
   previewConfirmedSpoolAssignment: () =>
     request<{ printers: Array<{ printer_id: number; name: string; slots: Array<{ ams_id: number; tray_id: number; label: string; current_spool_id: number | null; fingerprint: string; replacement_required: boolean; color: string | null; material: string | null; filament_name: string | null; available: boolean; reason: string | null; mechanism: string; u1_presence?: AMSTray["u1_presence"]; u1_assignment_known?: boolean }> }> }>('/spoolman/inventory/confirmed-assignments/preview'),
   confirmSpoolAssignment: (data: { spoolman_spool_id: number; printer_id: number; ams_id: number; tray_id: number; expected_spool_id: number | null; expected_slot_fingerprint: string; replacement_acknowledged: boolean }) =>

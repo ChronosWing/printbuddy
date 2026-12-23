@@ -1,3 +1,6 @@
+import { ReturnToInventoryDialog } from '../components/ReturnToInventoryDialog';
+import { useAuth } from '../contexts/AuthContext';
+import type { SpoolReturnBinding } from '../api/client';
 import { classifyU1Filament } from '../utils/u1FilamentState';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -413,6 +416,7 @@ function PrinterCard({ item, loadedFilament, theme }: { item: MonitorPrinter; lo
 }
 
 interface CompactFilament {
+  returnBinding?: SpoolReturnBinding;
   empty?: boolean;
   lowThreshold?: number | null;
   statusLabel?: string;
@@ -448,6 +452,8 @@ function getDetailRemaining(
 
 function getCompactFilaments(item: MonitorPrinter, loadedFilament: ResolvedLoadedFilamentInfo | null, localAssignments: SpoolAssignment[], spoolmanAssignments: SpoolmanSlotAssignmentLike[], spoolmanSpools: InventorySpool[]): CompactFilament[] {
   const slots = (item.status?.ams ?? []).flatMap((unit) => (unit.tray ?? []).map((tray) => ({ unit, tray })));
+  const binding = (ams_id: number, tray_id: number, spoolman_spool_id?: number | null): SpoolReturnBinding | undefined =>
+    spoolman_spool_id ? { printer_id: item.printer.id, ams_id, tray_id, spoolman_spool_id } : undefined;
   const filaments = slots.flatMap(({ unit, tray }): CompactFilament[] => {
     if (unit.module_type === 'snapmaker_u1') {
       const u1 = classifyU1Filament(tray, item.status?.connected === true);
@@ -456,6 +462,7 @@ function getCompactFilaments(item: MonitorPrinter, loadedFilament: ResolvedLoade
       const inventory = getDetailRemaining(spool);
       return [{
         slot: `E${tray.id}`,
+        returnBinding: u1.assignmentKnown ? binding(unit.id, tray.id, u1.spoolId) : undefined,
         name: u1.present || u1.retained
           ? spool ? spoolLabel(spool) : tray.spoolman_filament_name || tray.tray_type || 'Material unknown' : '',
         statusLabel: [u1.label, u1.assignmentLabel].filter(Boolean).join(' · '),
@@ -473,11 +480,13 @@ function getCompactFilaments(item: MonitorPrinter, loadedFilament: ResolvedLoade
         colorName: null,
       }];
     }
-    const assignedId = spoolmanAssignments.find((assignment) => assignment.printer_id === item.printer.id && assignment.ams_id === unit.id && assignment.tray_id === tray.id)?.spoolman_spool_id ?? tray.spoolman_spool_id;
+    const localBinding = spoolmanAssignments.find((assignment) => assignment.printer_id === item.printer.id && assignment.ams_id === unit.id && assignment.tray_id === tray.id);
+    const assignedId = localBinding?.spoolman_spool_id ?? tray.spoolman_spool_id;
     const spool = spoolmanSpools.find((candidate) => candidate.id === assignedId)
       ?? localAssignments.find((assignment) => assignment.printer_id === item.printer.id && assignment.ams_id === unit.id && assignment.tray_id === tray.id)?.spool;
-    if (!spool && !tray.tray_type && !tray.spoolman_filament_name) return [];
+    if (!localBinding && !spool && !tray.tray_type && !tray.spoolman_filament_name) return [];
     return [{
+      returnBinding: binding(unit.id, tray.id, localBinding?.spoolman_spool_id),
       slot: `${unit.name || (unit.id === 0 ? 'Slots' : `Unit ${unit.id}`)} · ${tray.id + 1}`,
       name: spool ? spoolLabel(spool) : [tray.spoolman_vendor, tray.spoolman_filament_name || tray.tray_type].filter(Boolean).join(' '),
       color: spool?.rgba ?? tray.tray_color,
@@ -492,10 +501,11 @@ function getCompactFilaments(item: MonitorPrinter, loadedFilament: ResolvedLoade
     }];
   });
   for (const tray of item.status?.vt_tray ?? []) {
-    if (!tray.tray_type && !tray.spoolman_filament_name) continue;
-    const assignedId = spoolmanAssignments.find((assignment) => assignment.printer_id === item.printer.id && assignment.ams_id === 255 && assignment.tray_id === tray.id - 254)?.spoolman_spool_id ?? tray.spoolman_spool_id;
+    const localBinding = spoolmanAssignments.find((assignment) => assignment.printer_id === item.printer.id && assignment.ams_id === 255 && assignment.tray_id === tray.id - 254);
+    if (!localBinding && !tray.tray_type && !tray.spoolman_filament_name) continue;
+    const assignedId = localBinding?.spoolman_spool_id ?? tray.spoolman_spool_id;
     const spool = spoolmanSpools.find((candidate) => candidate.id === assignedId) ?? localAssignments.find((assignment) => assignment.printer_id === item.printer.id && assignment.ams_id === 255 && assignment.tray_id === tray.id - 254)?.spool;
-    filaments.push({ slot: 'External spool', name: spool ? spoolLabel(spool) : [tray.spoolman_vendor, tray.spoolman_filament_name || tray.tray_type].filter(Boolean).join(' '), color: spool?.rgba ?? tray.tray_color, ...getDetailRemaining(spool, tray), empty: tray.state === 9 || tray.state === 10, spoolId: spool?.id ?? assignedId ?? null, active: item.status?.connected === true && item.status.tray_now === tray.id, manufacturer: spool?.brand ?? tray.spoolman_vendor ?? null, material: spool?.material ?? tray.tray_type, filamentName: spool?.subtype ?? tray.spoolman_filament_name ?? tray.tray_sub_brands ?? null, colorName: spool?.color_name ?? null });
+    filaments.push({ returnBinding: binding(255, tray.id - 254, localBinding?.spoolman_spool_id), slot: 'External spool', name: spool ? spoolLabel(spool) : [tray.spoolman_vendor, tray.spoolman_filament_name || tray.tray_type].filter(Boolean).join(' '), color: spool?.rgba ?? tray.tray_color, ...getDetailRemaining(spool, tray), empty: tray.state === 9 || tray.state === 10, spoolId: spool?.id ?? assignedId ?? null, active: item.status?.connected === true && item.status.tray_now === tray.id, manufacturer: spool?.brand ?? tray.spoolman_vendor ?? null, material: spool?.material ?? tray.tray_type, filamentName: spool?.subtype ?? tray.spoolman_filament_name ?? tray.tray_sub_brands ?? null, colorName: spool?.color_name ?? null });
   }
   if (filaments.length || !loadedFilament) return filaments;
   return [{ slot: loadedFilament.detail, name: loadedFilament.material, color: loadedFilament.color ?? null, ...getDetailRemaining(loadedFilament.spool ?? undefined, loadedFilament.tray ?? undefined), empty: loadedFilament.tray?.state === 9 || loadedFilament.tray?.state === 10, spoolId: loadedFilament.spool?.id ?? null, active: item.status?.connected === true && (loadedFilament.globalTrayId === item.status.tray_now || loadedFilament.tray?.active === true), manufacturer: loadedFilament.spool?.brand ?? null, material: loadedFilament.spool?.material ?? loadedFilament.tray?.tray_type ?? null, filamentName: loadedFilament.spool?.subtype ?? loadedFilament.tray?.spoolman_filament_name ?? null, colorName: loadedFilament.spool?.color_name ?? null }];
@@ -544,7 +554,9 @@ function CompactPrinterCard({ item, loadedFilament, onOpen, theme }: { item: Mon
   );
 }
 
-function CompactPrinterDetail({ item, filaments, theme, lowStockThreshold, onClose }: { item: MonitorPrinter; filaments: CompactFilament[]; theme: MonitorThemeClasses; lowStockThreshold: number; onClose: () => void }) {
+function CompactPrinterDetail({ item, filaments, theme, lowStockThreshold, spoolmanEnabled, onClose }: { item: MonitorPrinter; filaments: CompactFilament[]; theme: MonitorThemeClasses; lowStockThreshold: number; spoolmanEnabled: boolean; onClose: () => void }) {
+  const { hasPermission } = useAuth();
+  const [returnBinding, setReturnBinding] = useState<SpoolReturnBinding | null>(null);
   const { printer, status } = item;
   const state = normalizeState(status);
   const activePrint = state === 'printing' || state === 'paused';
@@ -563,8 +575,8 @@ function CompactPrinterDetail({ item, filaments, theme, lowStockThreshold, onClo
     status?.timelapse ? 'Timelapse active' : null,
     status?.firmware_version ? `Firmware ${status.firmware_version}` : null,
   ].filter((detail): detail is string => Boolean(detail));
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2" role="presentation" onClick={onClose}>
-    <div role="dialog" aria-modal="true" aria-label={`${printer.name} details`} className={`max-h-[95vh] w-full max-w-3xl overflow-y-auto rounded-xl border ${theme.page}`} onClick={(event) => event.stopPropagation()}>
+  return <><div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2" role="presentation" onClick={onClose}>
+    <div role="dialog" aria-modal="true" aria-label={`${printer.name} details`} className={`max-h-[95vh] w-full max-w-3xl min-[900px]:max-w-[800px] overflow-y-auto rounded-xl border ${theme.page}`} onClick={(event) => event.stopPropagation()}>
       <div className={`sticky top-0 z-10 flex items-center gap-3 border-b p-3 ${theme.page} ${theme.divider}`}><img src={getPrinterImage(printer.model)} alt="" className="h-14 w-14 shrink-0 object-contain" /><div className="min-w-0 flex-1"><h2 className={`truncate text-lg font-bold ${theme.text}`}>{printer.name}</h2><p className={`text-sm ${theme.muted}`}>{printer.model || printer.provider} · {state.toUpperCase()} · {status?.connected === true ? 'Connected' : status?.connected === false ? 'Disconnected' : 'Connection unknown'}</p></div><button type="button" autoFocus onClick={onClose} className={`min-h-11 rounded-lg border px-4 ${theme.panelSoft}`}>Close</button></div>
       <div className="space-y-3 p-3">
         {(warnings.length > 0 || status?.door_open || status?.connected === false) && <section className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2" aria-label="Printer warnings"><h3 className="flex items-center gap-2 text-sm font-bold text-amber-300"><AlertTriangle className="h-4 w-4" />Warnings</h3><div className="mt-1 flex flex-wrap gap-2 text-xs text-amber-200">{status?.connected === false && <span>Printer disconnected</span>}{status?.door_open && <span>Door open</span>}{warnings.map((warning, index) => <span key={`${warning.code}-${index}`}>Printer alert {warning.code} · severity {warning.severity}</span>)}</div></section>}
@@ -602,6 +614,10 @@ function CompactPrinterDetail({ item, filaments, theme, lowStockThreshold, onClo
                       />}
                     </div>
                   )}
+                  {spoolmanEnabled && filament.returnBinding && hasPermission('inventory:update') &&
+                    <button type="button" title="Return to Inventory" aria-label={`Return ${filament.slot} spool to inventory`}
+                      className={`min-h-[44px] min-w-[44px] shrink-0 rounded-lg border text-xs font-semibold ${theme.divider} ${theme.text}`}
+                      onClick={() => setReturnBinding(filament.returnBinding ?? null)}>Return</button>}
                 </div>
               ))}
             </div>
@@ -610,7 +626,9 @@ function CompactPrinterDetail({ item, filaments, theme, lowStockThreshold, onClo
         {extraStatus.length > 0 && <section aria-label="Additional status"><h3 className={`mb-2 flex items-center gap-2 text-sm font-bold ${theme.text}`}><Server className="h-4 w-4" />Additional status</h3><div className={`flex flex-wrap gap-2 text-xs ${theme.muted}`}>{extraStatus.map((detail) => <span key={detail} className={`rounded-lg border px-2 py-1.5 ${theme.panelSoft}`}>{detail}</span>)}</div></section>}
       </div>
     </div>
-  </div>;
+  </div>
+    {returnBinding && <ReturnToInventoryDialog binding={returnBinding} onClose={() => setReturnBinding(null)} />}
+  </>;
 }
 
 function AlertsPanel({ alerts, theme }: { alerts: MonitorAlert[]; theme: MonitorThemeClasses }) {
@@ -843,7 +861,7 @@ export function PrintFarmMonitorPage() {
         </nav>
         <p className={`mt-1 text-xs ${theme.muted}`}>Refreshes every {refreshSeconds}s · {version?.display_version ?? version?.version ? `v${version?.display_version ?? version?.version}` : 'PrintBuddy'}</p>
 
-        {detailPrinter && <CompactPrinterDetail lowStockThreshold={settings?.low_stock_threshold ?? 20} item={detailPrinter} filaments={compactFilaments.get(detailPrinter.printer.id) ?? []} theme={theme} onClose={() => setDetailPrinterId(null)} />}
+        {detailPrinter && <CompactPrinterDetail spoolmanEnabled={spoolmanEnabled} lowStockThreshold={settings?.low_stock_threshold ?? 20} item={detailPrinter} filaments={compactFilaments.get(detailPrinter.printer.id) ?? []} theme={theme} onClose={() => setDetailPrinterId(null)} />}
         {scanOpen && <SpoolmanScanDialog lowStockThreshold={settings?.low_stock_threshold} onClose={() => setScanOpen(false)} />}
         {secondaryPanel && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2" role="presentation" onClick={() => setSecondaryPanel(null)}>
           <div role="dialog" aria-modal="true" aria-label={secondaryPanel === 'alerts' ? 'Farm alerts' : secondaryPanel === 'projects' ? 'Active projects' : 'Recent activity'} className={`max-h-[95vh] w-full max-w-2xl overflow-y-auto rounded-xl border p-3 ${theme.page}`} onClick={(event) => event.stopPropagation()}>

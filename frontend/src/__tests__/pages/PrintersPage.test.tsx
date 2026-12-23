@@ -360,7 +360,7 @@ describe('PrintersPage', () => {
             module_type: 'snapmaker_u1',
             tray: [
               { id: 0, tray_color: '#E72F1D', tray_type: 'PLA', remain: -1, state: 11, active: false, filament_detected: true, loaded_to_feeder: true, loaded_to_extruder: false, channel_state: 'preload_finish' },
-              { id: 1, tray_color: null, tray_type: null, remain: -1, state: 9, active: false, filament_detected: false, loaded_to_feeder: false, loaded_to_extruder: false, channel_state: 'wait_insert' },
+              { id: 1, tray_type: null, remain: 30, state: 9, u1_presence: 'absent', u1_assignment_known: true, native_spoolman: true, spoolman_spool_id: 42 },
               { id: 2, tray_color: null, tray_type: null, remain: -1, state: 9, active: false, filament_detected: false, loaded_to_feeder: false, loaded_to_extruder: false, channel_state: 'wait_insert' },
               { id: 3, tray_color: null, tray_type: null, remain: -1, state: 9, active: false, filament_detected: false, loaded_to_feeder: false, loaded_to_extruder: false, channel_state: 'wait_insert' },
             ],
@@ -369,6 +369,10 @@ describe('PrintersPage', () => {
         http.get('/api/v1/spoolman/status', () => HttpResponse.json({ enabled: true, connected: true, url: 'http://spoolman.local' })),
         http.get('/api/v1/settings/spoolman', () => HttpResponse.json({ spoolman_enabled: 'true', spoolman_url: 'http://spoolman.local', spoolman_sync_mode: 'read_only' })),
         http.get('/api/v1/spoolman/inventory/spools', () => HttpResponse.json([])),
+        http.get('/api/v1/spoolman/inventory/confirmed-returns/preview', ({ request }) => {
+          expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({ printer_id: '7', ams_id: '0', tray_id: '1', spoolman_spool_id: '42' });
+          return HttpResponse.json({ printer_name: 'Snapmaker U1', label: 'E1', fingerprint: 'fresh', available: true, firmware_rfid_warning: true, location_enabled: false });
+        }),
         http.get('/api/v1/spoolman/inventory/slot-assignments/all', () => HttpResponse.json([])),
       );
 
@@ -378,6 +382,9 @@ describe('PrintersPage', () => {
       const filamentSection = await within(card).findByTestId('printer-card-section-filaments');
       await user.click(within(filamentSection).getAllByTitle('Slot options')[0]);
       expect(within(filamentSection).queryByText('Assign')).toBeNull();
+      await user.click(within(filamentSection).getAllByTitle('Slot options')[1]);
+      await user.click(within(filamentSection).getByRole('button', { name: 'Return to Inventory' }));
+      expect(await screen.findByText('Physical spool #42 · Snapmaker U1 · E1')).toBeInTheDocument();
     });
 
     it('lets Moonraker users set reported fan speeds from the status strip', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
@@ -313,6 +313,35 @@ describe('PrintFarmMonitorPage', () => {
     expect(retained.firstElementChild).toHaveClass('bg-slate-400');
     expect(screen.queryByRole('progressbar', { name: 'E0 filament remaining' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar', { name: 'E3 filament remaining' })).not.toBeInTheDocument();
+    let unloaded = false;
+    server.use(http.get('/api/v1/spoolman/inventory/confirmed-returns/preview', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      if (params.get('tray_id') === '1') {
+        expect(Object.fromEntries(params)).toEqual({ printer_id: '1', ams_id: '0', tray_id: '1', spoolman_spool_id: '202' });
+        return HttpResponse.json({
+          printer_name: 'Fixture U1', label: 'E1', fingerprint: unloaded ? 'unloaded-e1' : 'loaded-e1',
+          available: unloaded, reason: unloaded ? null : 'The U1 must report this toolhead as unloaded',
+          firmware_rfid_warning: true, location_enabled: true,
+        });
+      }
+      expect(Object.fromEntries(params)).toEqual({ printer_id: '1', ams_id: '0', tray_id: '2', spoolman_spool_id: '203' });
+      return HttpResponse.json({ printer_name: 'Fixture U1', label: 'E2', fingerprint: 'return-e2', available: true, firmware_rfid_warning: true, location_enabled: true });
+    }));
+    expect(within(detail).queryByRole('button', { name: 'Return E0 spool to inventory' })).not.toBeInTheDocument();
+    fireEvent.click(within(detail).getByRole('button', { name: 'Return E2 spool to inventory' }));
+    const dialog = screen.getByRole('dialog', { name: 'Return to Inventory' });
+    expect(await within(dialog).findByText('Physical spool #203 · Fixture U1 · E2')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+
+    fireEvent.click(within(detail).getByRole('button', { name: 'Return E1 spool to inventory' }));
+    const loadedReturn = screen.getByRole('dialog', { name: 'Return to Inventory' });
+    expect(await within(loadedReturn).findByRole('alert')).toHaveTextContent('The U1 must report this toolhead as unloaded');
+    expect(within(loadedReturn).queryByRole('button', { name: 'Confirm return' })).not.toBeInTheDocument();
+    unloaded = true;
+    fireEvent.click(within(loadedReturn).getByRole('button', { name: 'Refresh slot' }));
+    expect(await within(loadedReturn).findByRole('button', { name: 'Confirm return' })).toBeDisabled();
+    fireEvent.click(within(loadedReturn).getByRole('checkbox', { name: /physically removed/ }));
+    expect(within(loadedReturn).getByRole('button', { name: 'Confirm return' })).toBeEnabled();
   });
 
   it('makes every printer reachable in compact TV mode without a fixed eight-printer limit', async () => {

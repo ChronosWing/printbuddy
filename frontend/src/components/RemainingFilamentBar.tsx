@@ -20,7 +20,7 @@ export function RemainingFilamentBar({
 
   return (
     <div
-      className={`overflow-hidden rounded-full bg-black/10 dark:bg-white/15 ${compact ? 'ml-auto mt-1 h-1.5 w-12 sm:w-16 min-[900px]:w-[84px]' : 'mt-2 h-2'}`}
+      className={`overflow-hidden rounded-full bg-black/10 dark:bg-white/15 ${compact ? 'ml-auto mt-1 h-1.5 w-12 min-[640px]:w-16 min-[900px]:w-[84px]' : 'mt-2 h-2'}`}
       role="progressbar"
       aria-label={label}
       aria-valuenow={value}

@@ -280,3 +280,210 @@ async def test_u1_rejects_spool_bound_to_a_different_printer(async_client, db_se
     assert response.status_code == 409
     assert "another printer" in response.json()["detail"]
     mock_u1[1].assign_u1_spool.assert_not_called()
+
+
+_RETURN = "/api/v1/spoolman/inventory/confirmed-returns"
+
+
+async def _return_body(client, printer_id, *, ams_id=0, tray_id=0):
+    binding = {"printer_id": printer_id, "ams_id": ams_id, "tray_id": tray_id, "spoolman_spool_id": 42}
+    response = await client.get(f"{_RETURN}/preview", params=binding)
+    assert response.status_code == 200
+    preview = response.json()
+    return preview, {**binding, "expected_slot_fingerprint": preview["fingerprint"], "removal_acknowledged": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "location", "expected_location"),
+    [
+        ("removed", "Printer shelf", "cleared"),
+        ("removed", "Manual shelf", "preserved"),
+        ("patch_failed", "Printer shelf", "failed"),
+        ("timeout_then_verified", "Printer shelf", "cleared"),
+        ("unknown", "Printer shelf", "unchanged"),
+        ("incomplete", "Printer shelf", "unchanged"),
+    ],
+)
+async def test_native_return_observes_once_and_preserves_inventory(
+    async_client, db_session, setup_u1, mock_u1, outcome, location, expected_location
+):
+    from backend.app.models.spoolman_location import SpoolmanLocationOwnership, SpoolmanNativeSlot
+
+    spoolman, firmware = mock_u1
+    setup_u1.spoolman_location_sync_enabled = True
+    db_session.add_all([
+        SpoolmanLocationOwnership(spool_id=42, printer_id=setup_u1.id, location="Printer shelf"),
+        SpoolmanNativeSlot(printer_id=setup_u1.id, ams_id=0, tray_id=0, spool_id=42),
+        SpoolmanNativeSlot(printer_id=setup_u1.id, ams_id=0, tray_id=2, spool_id=91),
+    ])
+    await db_session.commit()
+    before = u1_state(42)
+    after = u1_state(complete=outcome != "incomplete")
+    after.raw_data["ams"][0]["tray"][2].update(spoolman_spool_id=91, native_spoolman=True)
+    if outcome == "unknown":
+        del after.raw_data["ams"][0]["tray"][0]["spoolman_spool_id"]
+    current = before
+    command_finished_at = None
+    observed = []
+
+    async def clear(channel):
+        import time
+
+        nonlocal current, command_finished_at
+        assert channel == 0
+        current = after
+        command_finished_at = time.monotonic()
+        if outcome in {"unknown", "timeout_then_verified"}:
+            raise TimeoutError("command response lost")
+
+    async def status(_, printer_id, *, after):
+        assert printer_id == setup_u1.id
+        assert after is not None
+        if command_finished_at is not None:
+            assert after >= command_finished_at
+            observed.append(current)
+        return current
+
+    firmware.clear_u1_spool = AsyncMock(side_effect=clear)
+    spoolman.get_spool.return_value = {"id": 42, "location": location, "remaining_weight": 256}
+    spoolman.set_spool_location = AsyncMock(side_effect=TimeoutError() if outcome == "patch_failed" else None)
+    with (
+        patch("backend.app.api.routes.spoolman_inventory.read_printer_status", side_effect=status),
+        patch("backend.app.api.routes.spoolman_inventory.asyncio.sleep", new_callable=AsyncMock),
+        patch("backend.app.services.spoolman_location_sync.printer_manager.get_location_sync_status", side_effect=lambda *_, **__: current),
+    ):
+        preview, body = await _return_body(async_client, setup_u1.id)
+        assert preview["available"] and preview["firmware_rfid_warning"]
+        result = await async_client.post(_RETURN, json=body)
+
+    assert result.status_code == 200
+    verified = outcome not in {"unknown", "incomplete"}
+    assert result.json() == {
+        "assignment": "removed" if verified else "unverified",
+        "mirror": "saved" if verified else "unchanged",
+        "location": expected_location,
+    }
+    firmware.clear_u1_spool.assert_awaited_once_with(0)
+    assert observed
+    if expected_location in {"cleared", "failed"}:
+        spoolman.set_spool_location.assert_awaited_once_with(42, None)
+    else:
+        spoolman.set_spool_location.assert_not_called()
+    spoolman.update_spool.assert_not_called()
+    spoolman.delete_spool.assert_not_called()
+    await db_session.rollback()
+    assert (await db_session.get(SpoolmanNativeSlot, (setup_u1.id, 0, 0)) is None) == verified
+    assert (await db_session.get(SpoolmanNativeSlot, (setup_u1.id, 0, 2))).spool_id == 91
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["no_ack", "printing", "paused", "transitional", "disconnected", "loaded", "uncertain", "changed", "stale"])
+async def test_native_return_rejects_unsafe_confirmation(async_client, setup_u1, mock_u1, change):
+    _, firmware = mock_u1
+    firmware.clear_u1_spool = AsyncMock()
+    state = u1_state(42)
+    with patch("backend.app.api.routes.spoolman_inventory.read_printer_status", return_value=state):
+        preview, body = await _return_body(async_client, setup_u1.id)
+        assert preview["available"]
+        tray = state.raw_data["ams"][0]["tray"][0]
+        if change == "no_ack":
+            body["removal_acknowledged"] = False
+        elif change in {"printing", "paused", "transitional"}:
+            state.state = {"printing": "RUNNING", "paused": "PAUSE", "transitional": "PREPARE"}[change]
+        elif change == "disconnected":
+            state.connected = False
+        elif change in {"loaded", "uncertain"}:
+            tray["u1_presence"] = change if change == "loaded" else "unknown"
+        elif change == "changed":
+            tray["spoolman_spool_id"] = 43
+        else:
+            tray["tray_uuid"] = "new report"
+        result = await async_client.post(_RETURN, json=body)
+    assert result.status_code == 409
+    firmware.clear_u1_spool.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("ams_id", "tray_state"), [(0, 9), (1, 9), (255, None), (0, 10)])
+async def test_bambu_removes_only_exact_reported_slot(async_client, db_session, setup_u1, mock_u1, ams_id, tray_state):
+    from sqlalchemy import select
+
+    from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+
+    setup_u1.provider = "bambu"
+    db_session.add_all([
+        SpoolmanSlotAssignment(printer_id=setup_u1.id, ams_id=ams_id, tray_id=0, spoolman_spool_id=42),
+        SpoolmanSlotAssignment(printer_id=setup_u1.id, ams_id=ams_id, tray_id=1, spoolman_spool_id=42),
+    ])
+    await db_session.commit()
+    raw = {"vt_tray": [{"id": 254, "state": tray_state}]} if ams_id == 255 else {
+        "ams": [{"id": ams_id, "tray": [{"id": 0, "state": tray_state}]}],
+    }
+    state = SimpleNamespace(connected=True, state="IDLE", raw_data=raw)
+    with patch("backend.app.api.routes.spoolman_inventory.read_printer_status", return_value=state):
+        preview, body = await _return_body(async_client, setup_u1.id, ams_id=ams_id)
+        assert preview["available"] is (tray_state != 10)
+        assert not preview["firmware_rfid_warning"]
+        result = await async_client.post(_RETURN, json=body)
+    if tray_state == 10:
+        assert result.status_code == 409
+    else:
+        assert result.status_code == 200
+        assert result.json() == {"assignment": "removed", "mirror": "not_applicable", "location": "disabled"}
+    remaining = (await db_session.scalars(select(SpoolmanSlotAssignment.tray_id).order_by(SpoolmanSlotAssignment.tray_id))).all()
+    assert remaining == ([0, 1] if tray_state == 10 else [1])
+    mock_u1[1].ams_set_filament_setting.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_slot_bound", [True, False])
+async def test_external_return_clears_only_when_no_other_binding(
+    async_client, db_session, setup_u1, mock_u1, other_slot_bound
+):
+    from backend.app.models.spoolman_location import SpoolmanLocationOwnership
+    from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+
+    spoolman, _ = mock_u1
+    setup_u1.provider = "bambu"
+    setup_u1.spoolman_location_sync_enabled = True
+    db_session.add_all([
+        SpoolmanLocationOwnership(spool_id=42, printer_id=setup_u1.id, location="Printer shelf"),
+        SpoolmanSlotAssignment(printer_id=setup_u1.id, ams_id=255, tray_id=0, spoolman_spool_id=42),
+    ])
+    if other_slot_bound:
+        db_session.add(SpoolmanSlotAssignment(printer_id=setup_u1.id, ams_id=255, tray_id=1, spoolman_spool_id=42))
+    await db_session.commit()
+    spoolman.get_spool.return_value = {"id": 42, "location": "Printer shelf"}
+    spoolman.set_spool_location = AsyncMock()
+    state = SimpleNamespace(connected=True, state="IDLE", raw_data={"vt_tray": [{"id": 254}]})
+    with (
+        patch("backend.app.api.routes.spoolman_inventory.read_printer_status", return_value=state),
+        patch("backend.app.services.spoolman_location_sync.printer_manager.get_location_sync_status", return_value=state),
+    ):
+        _, body = await _return_body(async_client, setup_u1.id, ams_id=255)
+        result = await async_client.post(_RETURN, json=body)
+    assert result.status_code == 200
+    assert result.json()["location"] == ("preserved" if other_slot_bound else "cleared")
+    if other_slot_bound:
+        spoolman.set_spool_location.assert_not_called()
+    else:
+        spoolman.set_spool_location.assert_awaited_once_with(42, None)
+
+
+@pytest.mark.asyncio
+async def test_return_serializes_with_assignment_on_same_printer_even_for_different_spools():
+    from backend.app.api.routes.spoolman_inventory import _binding_write_lock
+
+    entered = asyncio.Event()
+
+    async def assignment():
+        async with _binding_write_lock(912, 889, 0, 1):
+            entered.set()
+
+    async with _binding_write_lock(911, 889, 0, 0):
+        pending = asyncio.create_task(assignment())
+        await asyncio.sleep(0)
+        assert not entered.is_set()
+    await pending
+    assert entered.is_set()

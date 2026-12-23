@@ -1,3 +1,5 @@
+import { ReturnToInventoryDialog } from '../components/ReturnToInventoryDialog';
+import type { SpoolReturnBinding } from '../api/client';
 import { classifyU1Filament } from '../utils/u1FilamentState';
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type ReactNode } from 'react';
 import {
@@ -1907,6 +1909,11 @@ function PrinterCard({
   const navigate = useNavigate();
   const { showToast } = useToast();
   const { hasPermission } = useAuth();
+  const [returnBinding, setReturnBinding] = useState<SpoolReturnBinding | null>(null);
+  const returnAction = (ams_id: number, tray_id: number, spoolman_spool_id?: number | null) =>
+    spoolmanEnabled && spoolman_spool_id && (!printer.provider || printer.provider === 'bambu' || isSnapmakerU1Provider) && hasPermission('inventory:update')
+      ? () => setReturnBinding({ printer_id: printer.id, ams_id, tray_id, spoolman_spool_id })
+      : undefined;
   const [showMenu, setShowMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -2326,6 +2333,11 @@ function PrinterCard({
         )}
       </div>
       <div className="flex items-center gap-2 flex-shrink-0">
+        {returnAction(255, 0, loadedSpoolmanSlotAssignment?.spoolman_spool_id) && (
+          <Button variant="secondary" size="sm" onClick={returnAction(255, 0, loadedSpoolmanSlotAssignment?.spoolman_spool_id)}>
+            Return to Inventory
+          </Button>
+        )}
         {hasLoadedSpoolAssignment && (
           <Button
             variant="secondary"
@@ -4551,6 +4563,9 @@ function PrinterCard({
                                 const slotAssignmentForFill = spoolmanEnabled && !spoolmanLoading
                                   ? spoolmanSlotAssignments?.find(a => a.printer_id === printer.id && a.ams_id === ams.id && a.tray_id === slotIdx)
                                   : undefined;
+                                const returnSlot = returnAction(ams.id, slotIdx, u1
+                                  ? u1.assignmentKnown ? u1.spoolId : null
+                                  : slotAssignmentForFill?.spoolman_spool_id);
                                 const slotSpoolForFill = slotAssignmentForFill
                                   ? spoolmanSpools?.find(s => s.id === slotAssignmentForFill.spoolman_spool_id)
                                   : undefined;
@@ -4740,6 +4755,12 @@ function PrinterCard({
                                     )}
                                     {status?.state !== 'RUNNING' && isSlotAssignmentOnlyUnit && amsSlotMenu?.amsId === ams.id && amsSlotMenu?.slotId === slotIdx && (
                                       <div className="absolute top-full left-0 mt-1 z-50 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl py-1 min-w-[120px]">
+                                        {returnSlot && (
+                                          <button type="button" className="min-h-[44px] w-full px-3 text-left text-xs font-semibold text-white hover:bg-bambu-dark-tertiary"
+                                            onClick={(event) => { event.stopPropagation(); setAmsSlotMenu(null); returnSlot(); }}>
+                                            Return to Inventory
+                                          </button>
+                                        )}
                                         {supportsSpoolAssignment && !isSnapmakerU1Unit && (
                                           <button
                                             className="w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 text-white hover:bg-bambu-dark-tertiary"
@@ -4770,6 +4791,7 @@ function PrinterCard({
                                     {filamentData ? (
                                       <FilamentHoverCard
                                         className={isSnapmakerU1Unit ? 'flex flex-1 flex-col' : undefined}
+                                        onReturnToInventory={returnSlot}
                                         data={filamentData}
                                         spoolman={{
                                           enabled: spoolmanEnabled,
@@ -4871,7 +4893,7 @@ function PrinterCard({
                                         {slotVisual}
                                       </FilamentHoverCard>
                                     ) : (
-                                      <EmptySlotHoverCard
+                                      <EmptySlotHoverCard onReturnToInventory={returnSlot}
                                         className={isSnapmakerU1Unit ? 'flex flex-1 flex-col' : undefined}
                                         kind={emptyKind ?? undefined}
                                         configureSlot={{
@@ -5176,6 +5198,7 @@ function PrinterCard({
                                 {/* Hover card wraps only the visual content */}
                                 {filamentData ? (
                                   <FilamentHoverCard
+                                    onReturnToInventory={returnAction(ams.id, htSlotId, htSlotAssignmentForFill?.spoolman_spool_id)}
                                     data={filamentData}
                                     spoolman={{
                                       enabled: spoolmanEnabled,
@@ -5272,7 +5295,7 @@ function PrinterCard({
                                     {slotVisual}
                                   </FilamentHoverCard>
                                 ) : (
-                                  <EmptySlotHoverCard
+                                  <EmptySlotHoverCard onReturnToInventory={returnAction(ams.id, htSlotId, htSlotAssignmentForFill?.spoolman_spool_id)}
                                     kind={emptyKind ?? undefined}
                                     configureSlot={{
                                       enabled: hasPermission('printers:control'),
@@ -5492,6 +5515,7 @@ function PrinterCard({
                                   )}
                                   {!isEmpty ? (
                                     <FilamentHoverCard
+                                      onReturnToInventory={returnAction(255, slotTrayId, extSlotAssignmentForFill?.spoolman_spool_id)}
                                       data={extFilamentData}
                                       spoolman={{
                                         enabled: spoolmanEnabled,
@@ -5588,7 +5612,7 @@ function PrinterCard({
                                       {extSlotContent}
                                     </FilamentHoverCard>
                                   ) : (
-                                    <EmptySlotHoverCard
+                                    <EmptySlotHoverCard onReturnToInventory={returnAction(255, slotTrayId, extSlotAssignmentForFill?.spoolman_spool_id)}
                                       kind={emptyKind ?? undefined}
                                       configureSlot={{
                                         enabled: hasPermission('printers:control'),
@@ -6644,6 +6668,7 @@ function PrinterCard({
           </>
         );
       })()}
+      {returnBinding && <ReturnToInventoryDialog binding={returnBinding} onClose={() => setReturnBinding(null)} />}
     </Card>
   );
 }

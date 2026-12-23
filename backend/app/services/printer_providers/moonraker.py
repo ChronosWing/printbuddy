@@ -1914,6 +1914,23 @@ class MoonrakerPrinterClient:
             self._status_generation += 1
         return True
 
+    async def clear_u1_spool(self, channel: int) -> None:
+        """Clear one lane through firmware. Firmware may also unlink its scanned RFID card."""
+        if channel not in range(4) or not self._is_snapmaker_u1() or not self.state.connected:
+            raise ValueError("The firmware cannot clear this U1 toolhead")
+        self._status_generation += 1
+        command = asyncio.create_task(asyncio.to_thread(
+            self._post, "printer/gcode/script", {"script": f"SET_SPOOL_ID LANE=E{channel} SPOOL_ID=0"}
+        ))
+        try:
+            await asyncio.shield(command)
+        except asyncio.CancelledError:
+            # Keep the binding guard held until the worker finishes its one write.
+            await asyncio.gather(command, return_exceptions=True)
+            raise
+        finally:
+            self._status_generation += 1
+
     def set_nozzle_temperature(self, target: int | float) -> bool:
         return self.send_gcode(f"M104 S{int(target)}")
 

@@ -328,3 +328,13 @@ def test_u1_presence_and_assignment_are_independent(setup_u1, sensor, channel, s
     serialized = printer_state_to_dict(client.state)["ams"][0]["tray"][0]
     assert serialized["u1_presence"] == presence
     assert serialized["u1_assignment_known"] is known
+
+
+@pytest.mark.asyncio
+async def test_u1_clear_sends_documented_lane_and_zero_id_once(setup_u1, monkeypatch):
+    client = setup_u1[0]
+    post = Mock(side_effect=TimeoutError("response lost"))
+    monkeypatch.setattr(client, "_post", post)
+    with pytest.raises(TimeoutError):
+        await client.clear_u1_spool(2)
+    post.assert_called_once_with("printer/gcode/script", {"script": "SET_SPOOL_ID LANE=E2 SPOOL_ID=0"})

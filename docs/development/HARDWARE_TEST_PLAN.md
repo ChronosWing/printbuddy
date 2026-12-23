@@ -70,3 +70,16 @@ Bambu regressions, single deductions including interrupted prints, and location 
 Record warnings, hardware evidence and limitations. Prepare release notes and rollback
 to the previous image and compatible backup. Obtain explicit approval before merge,
 tag, publication or deployment.
+
+## Return to Inventory
+
+Validate with an authorized idle printer and isolated test spool. Record the
+firmware build, channel ID, Spoolman reusable RFID link, current location,
+remaining weight and consumption history before and after. On U1, first unload
+and physically remove the spool and confirm that the firmware assignment
+remains. Verify the return command clears only the selected lane and that a
+complete post-command report precedes mirror and location changes. Check both
+a lane where the firmware still reports a UID and one where it reports no UID.
+On Bambu, verify standard AMS, AMS Lite and external holders with a retained
+stored mapping. Check an opted-in managed location and a manually edited
+location. Validate physical acknowledgment and all three UI entry points.

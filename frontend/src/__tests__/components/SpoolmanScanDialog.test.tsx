@@ -19,9 +19,12 @@ describe('Spoolman scan dialog', () => {
     }); }));
     render(<SpoolmanScanDialog onClose={vi.fn()} />);
     fireEvent.change(screen.getByPlaceholderText('WEB+SPOOLMAN:S-123'), { target: { value: 'WEB+SPOOLMAN:S-123' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Look up label' }));
+    const lookup = screen.getByRole('button', { name: 'Look up label' });
+    expect(lookup).toHaveClass('text-blue-50', 'dark:text-white');
+    fireEvent.click(lookup);
     expect(await screen.findByText('750 g remaining')).toBeInTheDocument();
     expect(screen.getByText('75% remaining')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Assign to Printer' })).toHaveClass('text-blue-50', 'dark:text-white');
     expect(screen.getByRole('img', { name: 'Physical spool 123 filament reel' })).toBeInTheDocument();
     const bar = screen.getByRole('progressbar', { name: 'Filament remaining' });
     expect(bar).toHaveAttribute('aria-valuenow', '75');
@@ -113,4 +116,44 @@ describe('Spoolman scan dialog', () => {
     expect(screen.getByRole('button', { name: 'Confirm assignment' })).toBeDisabled();
     expect(screen.getByRole('alert')).toHaveTextContent('Printer disconnected');
   });
+});
+
+it.each(['removed', 'unverified'] as const)('returns the exact scanner binding and reports %s separately from location', async (assignment) => {
+  let submitted = 0;
+  const known = [{ printer_id: 8, ams_id: 0, tray_id: 2, printer_name: 'Test U1', destination_label: 'E2', source: 'firmware_mirror' }];
+  server.use(
+    http.get('/api/v1/spoolman/inventory/spools/123', () => HttpResponse.json({
+      ...spool, assignments: submitted && assignment === 'removed' ? [] : known,
+    })),
+    http.get('/api/v1/spoolman/inventory/confirmed-returns/preview', ({ request }) => {
+      expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({ printer_id: '8', ams_id: '0', tray_id: '2', spoolman_spool_id: '123' });
+      return HttpResponse.json({ printer_name: 'Test U1', label: 'E2', fingerprint: 'fresh-e2', available: true, firmware_rfid_warning: true, location_enabled: true });
+    }),
+    http.post('/api/v1/spoolman/inventory/confirmed-returns', async ({ request }) => {
+      submitted++;
+      expect(await request.json()).toEqual({
+        printer_id: 8, ams_id: 0, tray_id: 2, spoolman_spool_id: 123, expected_slot_fingerprint: 'fresh-e2', removal_acknowledged: true,
+      });
+      return HttpResponse.json({ assignment, mirror: assignment === 'removed' ? 'saved' : 'unchanged', location: assignment === 'removed' ? 'failed' : 'unchanged' });
+    }),
+  );
+  render(<SpoolmanScanDialog onClose={vi.fn()} />);
+  fireEvent.change(screen.getByPlaceholderText('Spool ID'), { target: { value: '123' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Find spool' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Return spool #123 from Test U1 E2 to inventory' }));
+  expect(await screen.findByText(/reusable Spoolman link/)).toBeInTheDocument();
+  const confirm = screen.getByRole('button', { name: 'Confirm return' });
+  expect(confirm).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /physically removed/ }));
+  fireEvent.click(confirm);
+  if (assignment === 'removed') {
+    expect(await screen.findByText('Assignment removed.')).toBeInTheDocument();
+    expect(screen.getByText('Location update failed. Check Spoolman.')).toBeInTheDocument();
+    expect(await screen.findByText('No known assignment')).toBeInTheDocument();
+  } else {
+    expect(await screen.findByText('Firmware outcome unverified.')).toBeInTheDocument();
+    expect(screen.getByText('Location unchanged.')).toBeInTheDocument();
+  }
+  expect(screen.queryByRole('button', { name: 'Confirm return' })).not.toBeInTheDocument();
+  expect(submitted).toBe(1);
 });

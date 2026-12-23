@@ -186,3 +186,25 @@ The following independent checks remain pending.
 - CI push triggers cover main and dev. Verify checks separately for the feature branch.
 - This checkout has origin only. Verify the upstream repository before comparing
   against upstream changes. No upstream Git remote was added during migration.
+
+## Return to Inventory hardware validation pending
+
+The reviewed U1 Extended Firmware implementation clears the lane with
+`SET_SPOOL_ID LANE=E<n> SPOOL_ID=0`. When the firmware sees a usable
+`CARD_UID`, it also schedules removal of that UID from matching Spoolman spool
+records. With no usable UID, the reviewed code skips reusable RFID unlinking.
+That code changes Spoolman metadata and leaves the physical RFID tag and spool
+record intact. The confirmation warns that a later scan may need relinking.
+The installed firmware revision, its UID retention after physical removal and
+the asynchronous unlink outcome still require physical verification.
+[Firmware change #804](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/pull/804)
+
+A missing, disconnected or incomplete post-command report leaves the outcome
+unverified. Confirm the current printer assignment before taking another action.
+A separately failed or deferred location update leaves the verified assignment
+removal in place. Check Spoolman if its reported location needs attention.
+
+Bambu automatic AMS synchronization can already remove a mapping after an empty
+report. If that happens first, Return to Inventory reports the changed binding
+and declines to operate on it. For external holders that report no occupancy
+sensor value, physical removal depends on explicit operator confirmation.

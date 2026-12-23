@@ -2,11 +2,13 @@
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.printer import Printer
+from backend.app.models.spoolman_location import SpoolmanNativeSlot
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.services.printer_manager import printer_manager
 from backend.app.services.spoolman import SpoolmanClient
@@ -16,11 +18,19 @@ _spool_locks: dict[int, asyncio.Lock] = {}
 _native_slot_locks: dict[int, asyncio.Lock] = {}
 
 
-def _complete_slot_snapshot(state) -> bool:
+def _complete_slot_snapshot(state, *, external_tray: int | None = None) -> bool:
     """Require a connected, full AMS/toolhead snapshot before clearing."""
     if not state or not state.connected or not isinstance(state.raw_data, dict):
         return False
     units = state.raw_data.get("ams")
+    if (units is None or units == []) and external_tray is not None:
+        external = state.raw_data.get("vt_tray")
+        if isinstance(external, dict):
+            external = [external]
+        return isinstance(external, list) and any(
+            isinstance(tray, dict) and str(tray.get("id")) == str(254 + external_tray)
+            for tray in external
+        )
     if not isinstance(units, list) or not units:
         return False
     if any(
@@ -68,16 +78,20 @@ def _native_spool_ids(printer_id: int, *, cached_only: bool) -> set[int]:
 
 
 async def reconcile_spool_locations(
-    db: AsyncSession, client: SpoolmanClient, spool_ids: set[int], *, cached_only: bool = False
-) -> None:
+    db: AsyncSession, client: SpoolmanClient, spool_ids: set[int], *, cached_only: bool = False,
+    returned_from: tuple[int, int | None] | None = None,
+) -> dict[int, str]:
     """Recheck committed bindings under a per-spool lock before each location PATCH.
 
     Ambiguous locations and unavailable native-printer state fail closed. The
     caller's assignment transaction has already committed and is never undone.
     """
+    clear_only = returned_from is not None
+    outcomes: dict[int, str] = {}
     for spool_id in sorted(spool_ids):
         if spool_id <= 0:
             continue
+        outcomes[spool_id] = "deferred"
         async with _spool_locks.setdefault(spool_id, asyncio.Lock()):
             try:
                 printers = list((await db.execute(select(Printer))).scalars().all())
@@ -116,6 +130,9 @@ async def reconcile_spool_locations(
                     )
                 ).first()
                 owner = owner_row.location if owner_row else None
+                if returned_from is not None and (bound_printers or owner is None or owner_row.printer_id != returned_from[0]):
+                    outcomes[spool_id] = "preserved"
+                    continue
                 # A disabled printer's assignment still prevents this helper from
                 # rewriting or clearing its externally managed location.
                 if any(not printer.spoolman_location_sync_enabled for printer in bound_printers):
@@ -135,23 +152,28 @@ async def reconcile_spool_locations(
                     if owner is None:
                         continue
                     owner_printer = next((printer for printer in printers if printer.id == owner_row.printer_id), None)
+                    if clear_only and (owner_printer is None or not owner_printer.is_active):
+                        continue
                     if owner_printer is not None:
                         state = printer_manager.get_location_sync_status(owner_printer.id, cached_only=cached_only)
-                        if not _complete_slot_snapshot(state):
+                        external_tray = returned_from[1] if returned_from is not None else None
+                        if (clear_only and not owner_printer.spoolman_location_sync_enabled) or not _complete_slot_snapshot(
+                            state, external_tray=external_tray
+                        ):
                             logger.info(
                                 "Deferring spool %s location clear without a complete printer slot snapshot", spool_id
                             )
                             continue
                     uncertain = False
                     for printer in printers:
-                        if not printer.spoolman_location_sync_enabled or printer.provider not in {
+                        if (not printer.spoolman_location_sync_enabled and not (clear_only and printer.is_active)) or printer.provider not in {
                             "klipper",
                             "mainsail",
                             "fluidd",
                         }:
                             continue
                         state = printer_manager.get_location_sync_status(printer.id, cached_only=cached_only)
-                        if not state or not state.connected or not state.raw_data:
+                        if not state or not state.connected or not state.raw_data or (clear_only and not _complete_slot_snapshot(state)):
                             uncertain = True
                             break
                     if uncertain:
@@ -161,6 +183,10 @@ async def reconcile_spool_locations(
                         continue
                 target = next(iter(desired), None)
                 current = await client.get_spool(spool_id)
+                if clear_only and any(spool_id in _native_spool_ids(printer.id, cached_only=True) for printer in printers):
+                    # Firmware can make an independent assignment while Spoolman is being read.
+                    outcomes[spool_id] = "preserved"
+                    continue
                 # A user-edited location is no longer ours to clear.
                 if target is None and current.get("location") != owner:
                     await db.execute(
@@ -168,6 +194,7 @@ async def reconcile_spool_locations(
                         {"spool_id": spool_id},
                     )
                     await db.commit()
+                    outcomes[spool_id] = "preserved"
                     continue
                 if current.get("location") != target:
                     await client.set_spool_location(spool_id, target)
@@ -193,9 +220,37 @@ async def reconcile_spool_locations(
                         },
                     )
                 await db.commit()
+                outcomes[spool_id] = "cleared" if target is None else "synchronized"
             except Exception:
+                outcomes[spool_id] = "failed"
                 await db.rollback()
                 logger.exception("Could not synchronize location for Spoolman spool %s", spool_id)
+    return outcomes
+
+
+@asynccontextmanager
+async def native_return_guard(printer_id: int):
+    """Serialize verified clears with native mirror writes."""
+    async with _native_slot_locks.setdefault(printer_id, asyncio.Lock()):
+        yield
+
+
+async def mirror_verified_native_return(
+    db: AsyncSession, printer_id: int, tray_id: int, spool_id: int, ams_data: list
+) -> bool:
+    # The caller holds the guard and has verified all lanes. Leave unrelated
+    # changes for ordinary snapshot reconciliation.
+    state = printer_manager.get_location_sync_status(printer_id, cached_only=True)
+    if not state or not state.connected or state.raw_data.get("ams") is not ams_data:
+        return False
+    await db.execute(delete(SpoolmanNativeSlot).where(
+        SpoolmanNativeSlot.printer_id == printer_id,
+        SpoolmanNativeSlot.ams_id == 0,
+        SpoolmanNativeSlot.tray_id == tray_id,
+        SpoolmanNativeSlot.spool_id == spool_id,
+    ))
+    await db.commit()
+    return True
 
 
 async def sync_native_spool_slots(db: AsyncSession, client: SpoolmanClient, printer_id: int, ams_data: list) -> None:

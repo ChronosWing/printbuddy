@@ -44,6 +44,13 @@ interface ConfigureSlotConfig {
   onConfigure?: () => void;
 }
 
+function ReturnAction({ onReturn }: { onReturn: () => void }) {
+  return <button type="button" onClick={(event) => { event.stopPropagation(); onReturn(); }}
+    className="w-full min-h-[44px] rounded bg-bambu-dark px-3 text-xs font-semibold text-white hover:bg-bambu-dark-tertiary">
+    Return to Inventory
+  </button>;
+}
+
 interface FilamentHoverCardProps {
   data: FilamentData;
   children: ReactNode;
@@ -52,13 +59,14 @@ interface FilamentHoverCardProps {
   spoolman?: SpoolmanConfig;
   inventory?: InventoryConfig;
   configureSlot?: ConfigureSlotConfig;
+  onReturnToInventory?: () => void;
 }
 
 /**
  * A hover card that displays filament details when hovering over AMS slots.
  * Replaces the basic browser tooltip with a styled popover.
  */
-export function FilamentHoverCard({ data, children, disabled, className = '', spoolman, inventory, configureSlot }: FilamentHoverCardProps) {
+export function FilamentHoverCard({ data, children, disabled, className = '', spoolman, inventory, configureSlot, onReturnToInventory }: FilamentHoverCardProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [isVisible, setIsVisible] = useState(false);
@@ -298,6 +306,7 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
               </div>
 
               {/* Spoolman section - only show if enabled */}
+              {onReturnToInventory && <ReturnAction onReturn={onReturnToInventory} />}
               {spoolman?.enabled && (
                 <div className="pt-2 mt-2 border-t border-bambu-dark-tertiary space-y-2">
                   {data.firmwareManagedSpool && (
@@ -511,6 +520,7 @@ interface EmptySlotHoverCardProps {
   children: ReactNode;
   className?: string;
   configureSlot?: ConfigureSlotConfig;
+  onReturnToInventory?: () => void;
   onAssignSpool?: () => void;
   // #1322 follow-up: distinguish firmware-confirmed empty (state 9/10) from
   // a user reset where the firmware still has a spool registered. "reset"
@@ -519,7 +529,7 @@ interface EmptySlotHoverCardProps {
   kind?: 'physical' | 'reset';
 }
 
-export function EmptySlotHoverCard({ children, className = '', configureSlot, onAssignSpool, kind }: EmptySlotHoverCardProps) {
+export function EmptySlotHoverCard({ children, className = '', configureSlot, onAssignSpool, kind, onReturnToInventory }: EmptySlotHoverCardProps) {
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
   // Screen-space coords for the portaled card — same pattern as
@@ -600,8 +610,9 @@ export function EmptySlotHoverCard({ children, className = '', configureSlot, on
               {kind === 'reset' ? t('ams.emptySlotReset') : t('ams.emptySlot')}
             </div>
             {/* Configure slot button */}
-            {(configureSlot?.enabled || onAssignSpool) && (
+            {(configureSlot?.enabled || onAssignSpool || onReturnToInventory) && (
               <div className="px-2 pb-2 space-y-1">
+                {onReturnToInventory && <ReturnAction onReturn={onReturnToInventory} />}
                 {configureSlot?.enabled && (
                   <button
                     onClick={(e) => {

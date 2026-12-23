@@ -112,3 +112,31 @@ validation. See [known issues](KNOWN_ISSUES.md). Return to Inventory remains
 outside this change. Focused validation passed 24 backend and 23 frontend
 tests, TypeScript, Ruff, ESLint and diff checks. No production deployment
 was made for this correction.
+
+## Return to Inventory pending review
+
+Implemented on feat/spoolman-location-sync from 366ce45a. Printers, Scan
+Filament and compact Farm Monitor detail share one confirmation dialog. The
+preview identifies the physical spool and exact slot. Confirmation requires
+physical removal and rechecks assignment, occupancy, connection and printer
+state under the shared assignment locks. The Spoolman record, remaining weight
+and history are preserved.
+
+U1 issues one native lane clear and requires a newer complete firmware report
+before removing that binding from the local mirror. Bambu removes the exact
+stored slot binding without a printer command. The result reports assignment
+and location separately. Only an existing PrintBuddy-managed printer location
+can be cleared, and only when current ownership and binding checks allow it.
+No database migration is required. See the [firmware limitations](KNOWN_ISSUES.md#return-to-inventory-hardware-validation-pending)
+and [hardware procedure](HARDWARE_TEST_PLAN.md#return-to-inventory).
+
+Focused validation covered 123 distinct backend tests and 143 frontend tests.
+The final return and location suite passed 65 tests after the external-holder
+check was added. TypeScript, Ruff, ESLint and whitespace checks passed. The
+1024 × 600 synthetic browser captures showed four U1 slots without scrolling,
+including 84 px remaining-filament bars and 44 px return touch targets.
+
+Visual review approved with a light-theme contrast correction for the scanner's
+lookup and assignment buttons. A compact detail regression test verifies that a
+loaded U1 toolhead blocks return until a refreshed preview reports it unloaded
+and the operator acknowledges physical removal.

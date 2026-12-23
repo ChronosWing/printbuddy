@@ -2634,8 +2634,8 @@ async def test_single_spool_assignment_lookup_includes_local_and_retained_native
     db_session.add_all([u1, bambu])
     await db_session.flush()
     expected = [
-        {"printer_id": bambu.id, "printer_name": "Test Bambu", "destination_label": "AMS 0 · slot 2", "source": "printbuddy"},
-        {"printer_id": u1.id, "printer_name": "Test U1", "destination_label": "E0", "source": "firmware_mirror"},
+        {"printer_id": bambu.id, "printer_name": "Test Bambu", "destination_label": "AMS 0 · slot 2", "ams_id": 0, "tray_id": 1, "source": "printbuddy"},
+        {"printer_id": u1.id, "printer_name": "Test U1", "destination_label": "E0", "ams_id": 0, "tray_id": 0, "source": "firmware_mirror"},
     ]
     db_session.add_all([
         SpoolmanSlotAssignment(printer_id=bambu.id, ams_id=0, tray_id=1, spoolman_spool_id=42),
