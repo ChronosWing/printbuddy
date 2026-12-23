@@ -84,7 +84,7 @@ async def test_status_exposes_native_inventory(async_client, printer_factory, cl
         "initial_weight": 500,
         "filament": {"name": "Matte Black", "vendor": {"name": "SnapSpeed"}},
     }
-    client_u1._apply_snapmaker_u1_status(status)
+    client_u1._query_objects.return_value = status
     response = await async_client.get(f"/api/v1/printers/{printer.id}/status")
     assert response.status_code == 200
     trays = response.json()["ams"][0]["tray"]

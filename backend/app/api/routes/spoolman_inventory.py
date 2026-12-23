@@ -1791,7 +1791,10 @@ async def confirm_spool_assignment(
             raise HTTPException(404, "Printer not found")
         location_enabled = printer.spoolman_location_sync_enabled
         location_name = printer.spoolman_location
-        state = await read_printer_status(printer_manager, body.printer_id)
+        # A cached or superseded sample could repeat a command that already landed.
+        state = await read_printer_status(printer_manager, body.printer_id, after=time.monotonic())
+        if state is None:
+            raise HTTPException(409, "Could not get a current report from the printer; refresh the preview")
         printer_client = printer_manager.get_client(body.printer_id)
         local_rows = await db.execute(select(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.printer_id == body.printer_id))
         local = {(row.printer_id, row.ams_id, row.tray_id): row.spoolman_spool_id for row in local_rows.scalars()}
@@ -1837,21 +1840,7 @@ async def confirm_spool_assignment(
                 printer_client.assign_u1_spool(body.tray_id, body.spoolman_spool_id)
             except Exception as exc:
                 logger.warning("U1 assignment command returned an error: %s", exc)
-            verify_after = time.monotonic()
-            verified = None
-            for attempt in range(6):
-                if attempt:
-                    await asyncio.sleep(0.4)
-                fresh = await read_printer_status(printer_manager, body.printer_id, after=verify_after)
-                if not fresh or not fresh.connected:
-                    break
-                unit = next((u for u in fresh.raw_data.get("ams", []) if isinstance(u, dict) and u.get("module_type") == "snapmaker_u1"), None)
-                if not unit or unit.get("native_spoolman_snapshot_complete") is not True:
-                    continue
-                tray = next((t for t in unit.get("tray", []) if t.get("id") == body.tray_id), None)
-                if tray and tray.get("spoolman_spool_id") == body.spoolman_spool_id:
-                    verified = fresh.raw_data["ams"]
-                    break
+            verified = await _verify_u1_command(body.printer_id, body.tray_id, body.spoolman_spool_id, time.monotonic())
             if verified is None:
                 return {"outcome": "unverified", "printer_side": "unverified", "printbuddy": "unchanged", "location": "unchanged"}
             from backend.app.services.spoolman_location_sync import sync_native_spool_slots
@@ -2004,16 +1993,59 @@ def _u1_return_trays(state) -> dict[int, dict] | None:
     return by_id if by_id.keys() == {0, 1, 2, 3} else None
 
 
-async def _observe_u1_return(binding: SpoolReturnBinding, after: float) -> list | None:
-    for attempt in range(6):
+_U1_VERIFY_ATTEMPTS = 6
+_U1_VERIFY_DELAY = 0.4
+# Longest the request and its binding locks wait for verification.
+_U1_VERIFY_DEADLINE = 20.0
+
+
+async def _verify_u1_command(printer_id: int, tray_id: int, expected: int | None, after: float) -> list | None:
+    """Observe one native command's result; ``expected=None`` means a reported zero.
+
+    Read-only. Only a complete four-toolhead snapshot from a refresh started
+    after ``after`` counts. A refresh that is superseded or fails yields no
+    evidence either way, so it is retried. The deadline abandons only this
+    caller's wait; the shared refresh carries on for its other readers.
+    """
+    client = printer_manager.get_client(printer_id)
+    deadline = time.monotonic() + _U1_VERIFY_DEADLINE
+    reason = "no attempt completed"
+    attempt = 0
+    while attempt < _U1_VERIFY_ATTEMPTS:
         if attempt:
-            await asyncio.sleep(0.4)
-        state = await read_printer_status(printer_manager, binding.printer_id, after=after)
-        if not state or not state.connected:
-            return None
+            await asyncio.sleep(_U1_VERIFY_DELAY)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            reason = f"deadline expired; last result: {reason}"
+            break
+        attempt += 1
+        if printer_manager.get_client(printer_id) is not client:
+            reason = "printer connection was replaced"
+            break
+        try:
+            state = await asyncio.wait_for(read_printer_status(printer_manager, printer_id, after=after), remaining)
+        except asyncio.TimeoutError:
+            reason = "deadline expired waiting for a status refresh"
+            break
         trays = _u1_return_trays(state)
-        if trays is not None and trays[binding.tray_id]["spoolman_spool_id"] is None:
+        if state is None:
+            reason = "status refresh was superseded or failed"
+        elif not state.connected:
+            reason = "printer disconnected"
+        elif trays is None:
+            reason = "toolhead assignment snapshot is incomplete or contradictory"
+        elif trays[tray_id]["spoolman_spool_id"] != expected:
+            reason = f"toolhead E{tray_id} reports spool {trays[tray_id]['spoolman_spool_id'] or 0}"
+        else:
+            logger.info(
+                "U1 printer %s E%s verified spool %s on attempt %s", printer_id, tray_id, expected or 0, attempt
+            )
             return state.raw_data["ams"]
+        logger.info("U1 printer %s E%s verification attempt %s: %s", printer_id, tray_id, attempt, reason)
+    logger.warning(
+        "U1 printer %s E%s spool %s unverified after %s attempts: %s",
+        printer_id, tray_id, expected or 0, attempt, reason,
+    )
     return None
 
 
@@ -2047,7 +2079,7 @@ async def confirm_spool_return(
             except Exception:
                 # A transport failure can follow an accepted command. Observe only.
                 logger.warning("U1 spool clear returned an error; checking firmware", exc_info=True)
-            verified = await _observe_u1_return(body, time.monotonic())
+            verified = await _verify_u1_command(body.printer_id, body.tray_id, None, time.monotonic())
             if verified is None:
                 return {"assignment": "unverified", "mirror": "unchanged", "location": "unchanged"}
             try:

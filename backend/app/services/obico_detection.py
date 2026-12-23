@@ -163,15 +163,17 @@ class ObicoDetectionService:
 
     async def _poll_once(self, settings: dict):
         # Late import to avoid cycles at module load time
-        from backend.app.services.printer_manager import printer_manager
+        from backend.app.services.printer_manager import printer_manager, read_printer_status
 
-        statuses = printer_manager.get_all_statuses()
-        for printer_id, status in list(statuses.items()):
+        # Moonraker polls block for as long as the printer takes to answer, so
+        # they go through the shared off-loop refresh, one per printer.
+        for printer_id in list(printer_manager.get_all_statuses(refresh_moonraker=False)):
             if settings["enabled_printers"] is not None and printer_id not in settings["enabled_printers"]:
                 continue
-            if not printer_manager.is_connected(printer_id):
+            status = await read_printer_status(printer_manager, printer_id)
+            if not status or not status.connected:
                 continue
-            if not status or getattr(status, "state", None) != "RUNNING":
+            if getattr(status, "state", None) != "RUNNING":
                 # Reset state when not printing so the next print starts fresh
                 self._states.pop(printer_id, None)
                 self._state_keys.pop(printer_id, None)

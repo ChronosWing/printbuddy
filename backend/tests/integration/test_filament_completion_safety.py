@@ -308,7 +308,7 @@ async def test_finish_keeps_u1_safeguards(async_client, setup_u1, mock_u1, unsaf
 
     async def status(*_, **kwargs):
         # No newer firmware report arrives after the command.
-        return None if unsafe == "unverified" and "after" in kwargs else state
+        return None if unsafe == "unverified" and firmware.assign_u1_spool.called else state
 
     with (
         patch(f"{_ROUTES}.read_printer_status", side_effect=status),

@@ -254,3 +254,29 @@ Found by source review while adding the completion hold. None is changed by it.
   print has ended, are never reported or removed. No recovery sweep exists.
 - Usage reporting resolves some spools from current slot bindings, not from the
   spool bound when the print started. Changes made during a print affect it.
+
+## Synchronous Moonraker reads and native verification
+
+- Failure detection and native U1 verification now read status through the
+  shared off-loop refresh. This does not keep the event loop responsive on its
+  own. A synchronous reader arriving while that refresh runs waits for its lock
+  on the event loop, blocking everything until the refresh ends, and then does
+  its own read there.
+- Synchronous readers remain: callers of `get_status`, `is_connected` and
+  `get_all_statuses`, including the print scheduler, dispatch, usage tracking
+  and location sync. Such a read also discards any refresh in flight.
+- Verification makes up to six attempts and waits at most 20 seconds, then
+  reports unverified. That does not mean the command failed. The deadline
+  cannot fire while a synchronous caller blocks the event loop.
+- The reads before a command have no deadline. A request can hold its binding
+  locks while a slow or trickling response continues.
+- The cause of the production verification failure was not logged. A discarded
+  refresh reproduces it locally, but that is not proof.
+
+### Future Moonraker async cleanup
+
+- The synchronous status readers listed above.
+- Print-start and print-end handling requests file metadata synchronously on
+  the event loop.
+- The U1 assignment command and the firmware support check before it are sent
+  synchronously on the event loop.

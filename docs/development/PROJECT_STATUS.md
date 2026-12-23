@@ -148,3 +148,18 @@ to Inventory allow IDLE and FINISH. Bambu slot bindings are held while usage for
 the previous print is reported. See [known issues](KNOWN_ISSUES.md#filament-changes-blocked-after-completed-prints)
 for coverage and limits. Validation used mocks and a disposable database. No
 printer, Spoolman or production contact was made. No migration is needed.
+
+## Failure-detection stall and U1 verification correction pending review
+
+d3c6fbfd was deployed. Live use then showed two event-loop watchdog dumps: AI
+failure detection queried Moonraker synchronously while the U1 answered slowly.
+A U1 return also cleared the firmware assignment but was not confirmed at once.
+Firmware retained the lane's descriptive filament metadata, which is expected.
+
+Corrected locally: failure detection uses the shared off-loop refresh;
+native assignment and return verification retry discarded or incomplete reads
+for at most 20 seconds without resending the command; and assignment requires a
+fresh report before sending one. Other synchronous Moonraker callers can still
+stall the event loop. Validation used mocks only. Not deployed or hardware
+tested. See
+[known issues](KNOWN_ISSUES.md#synchronous-moonraker-reads-and-native-verification).
