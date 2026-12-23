@@ -38,6 +38,7 @@ from backend.app.models.ams_label import AmsLabel
 from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
 from backend.app.models.spoolman_k_profile import SpoolmanKProfile
+from backend.app.models.spoolman_location import SpoolmanNativeSlot
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.models.user import User
 from backend.app.schemas.spool import SpoolKProfileBase
@@ -507,6 +508,43 @@ async def list_spools(
     return mapped
 
 
+async def _stored_spool_assignments(db: AsyncSession, spool_id: int) -> list[dict]:
+    """Describe bindings without polling printers or inferring filament presence."""
+    local = await db.execute(
+        select(SpoolmanSlotAssignment, Printer.name)
+        .join(Printer, Printer.id == SpoolmanSlotAssignment.printer_id)
+        .where(SpoolmanSlotAssignment.spoolman_spool_id == spool_id)
+        .order_by(SpoolmanSlotAssignment.printer_id, SpoolmanSlotAssignment.ams_id, SpoolmanSlotAssignment.tray_id)
+    )
+    native = await db.execute(
+        select(SpoolmanNativeSlot, Printer.name)
+        .join(Printer, Printer.id == SpoolmanNativeSlot.printer_id)
+        .where(SpoolmanNativeSlot.spool_id == spool_id)
+        .order_by(SpoolmanNativeSlot.printer_id, SpoolmanNativeSlot.ams_id, SpoolmanNativeSlot.tray_id)
+    )
+    return [
+        {
+            "printer_id": slot.printer_id,
+            "printer_name": name,
+            "destination_label": (
+                f"External slot {slot.tray_id + 1}"
+                if slot.ams_id == 255
+                else f"AMS {slot.ams_id} · slot {slot.tray_id + 1}"
+            ),
+            "source": "printbuddy",
+        }
+        for slot, name in local
+    ] + [
+        {
+            "printer_id": slot.printer_id,
+            "printer_name": name,
+            "destination_label": f"E{slot.tray_id}",
+            "source": "firmware_mirror",
+        }
+        for slot, name in native
+    ]
+
+
 @router.get("/spools/{spool_id}")
 async def get_spool(
     spool_id: int = Path(..., gt=0),
@@ -525,6 +563,7 @@ async def get_spool(
 
     kp_result = await db.execute(select(SpoolmanKProfile).where(SpoolmanKProfile.spoolman_spool_id == spool_id))
     mapped["k_profiles"] = [_k_profile_to_dict(kp) for kp in kp_result.scalars().all()]
+    mapped["assignments"] = await _stored_spool_assignments(db, spool_id)
     return mapped
 
 
@@ -1742,6 +1781,17 @@ async def confirm_spool_assignment(
         if other_local.first() or other_native.first():
             raise HTTPException(409, "This spool is still assigned to another printer")
         if slot["mechanism"] == "u1_native":
+            # The complete report used to validate this destination is more
+            # current than the mirror and includes assignments even when unloaded.
+            if any(
+                tray.get("spoolman_spool_id") == body.spoolman_spool_id
+                and _safe_int(tray.get("id"), -1) != body.tray_id
+                for unit in state.raw_data["ams"]
+                if isinstance(unit, dict) and unit.get("module_type") == "snapmaker_u1"
+                for tray in unit["tray"]
+                if isinstance(tray, dict)
+            ):
+                raise HTTPException(409, "This spool is still assigned to another toolhead on this printer")
             try:
                 printer_client.assign_u1_spool(body.tray_id, body.spoolman_spool_id)
             except Exception as exc:

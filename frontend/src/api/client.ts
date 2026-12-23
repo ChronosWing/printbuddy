@@ -2759,7 +2759,15 @@ export type SpoolLabelTemplate =
   | 'avery_5160'
   | 'avery_l7160';
 
+export interface SpoolLookupAssignment {
+  printer_id: number;
+  printer_name: string;
+  destination_label: string;
+  source: 'printbuddy' | 'firmware_mirror';
+}
+
 export interface InventorySpool {
+  assignments?: SpoolLookupAssignment[];
   id: number;
   material: string;
   subtype: string | null;

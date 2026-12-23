@@ -237,3 +237,46 @@ async def test_u1_rechecks_occupancy_before_confirmation(async_client, setup_u1,
         response = await async_client.post(endpoint, json=payload)
         assert response.status_code == 409
     mock_u1[1].assign_u1_spool.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("presence", ["absent", "loaded"])
+async def test_u1_cannot_duplicate_spool_on_another_toolhead(async_client, setup_u1, mock_u1, presence):
+    state = u1_state(42)
+    state.raw_data["ams"][0]["tray"][0]["u1_presence"] = presence
+    endpoint = "/api/v1/spoolman/inventory/confirmed-assignments"
+    with patch("backend.app.api.routes.spoolman_inventory.printer_manager.get_status", return_value=state):
+        preview = (await async_client.get(f"{endpoint}/preview")).json()["printers"][0]["slots"]
+        duplicate = {
+            **request(setup_u1.id),
+            "tray_id": 2,
+            "expected_slot_fingerprint": preview[2]["fingerprint"],
+        }
+        response = await async_client.post(endpoint, json=duplicate)
+        assert response.status_code == 409
+        assert "another toolhead" in response.json()["detail"]
+        same_slot = {
+            **request(setup_u1.id, expected=42),
+            "expected_slot_fingerprint": preview[0]["fingerprint"],
+        }
+        response = await async_client.post(endpoint, json=same_slot)
+        assert response.status_code == 200
+        assert response.json()["outcome"] == "no_op"
+    assert state.raw_data["ams"][0]["tray"][0]["spoolman_spool_id"] == 42
+    mock_u1[1].assign_u1_spool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_u1_rejects_spool_bound_to_a_different_printer(async_client, db_session, setup_u1, mock_u1):
+    from backend.app.models.spoolman_location import SpoolmanNativeSlot
+
+    other = Printer(name="Other U1", serial_number="OTHERU1", ip_address="localhost", access_code="x", provider="klipper")
+    db_session.add(other)
+    await db_session.flush()
+    db_session.add(SpoolmanNativeSlot(printer_id=other.id, ams_id=0, tray_id=0, spool_id=42))
+    await db_session.commit()
+    with patch("backend.app.api.routes.spoolman_inventory.printer_manager.get_status", return_value=u1_state()):
+        response = await async_client.post("/api/v1/spoolman/inventory/confirmed-assignments", json=request(setup_u1.id))
+    assert response.status_code == 409
+    assert "another printer" in response.json()["detail"]
+    mock_u1[1].assign_u1_spool.assert_not_called()

@@ -2619,3 +2619,42 @@ class TestGetAllSlotAssignmentsEnriched:
         assert data[0]["printer_id"] == 1
         assert data[0]["printer_name"] == "P1"
         assert data[0]["spoolman_spool_id"] == 201
+
+
+@pytest.mark.asyncio
+async def test_single_spool_assignment_lookup_includes_local_and_retained_native_bindings(
+    async_client, db_session, spoolman_settings, mock_spoolman_client
+):
+    from backend.app.models.printer import Printer
+    from backend.app.models.spoolman_location import SpoolmanNativeSlot
+    from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+
+    u1 = Printer(name="Test U1", serial_number="LOOKUPU1", ip_address="localhost", access_code="x", provider="klipper")
+    bambu = Printer(name="Test Bambu", serial_number="LOOKUPAMS", ip_address="localhost", access_code="x", provider="bambu")
+    db_session.add_all([u1, bambu])
+    await db_session.flush()
+    expected = [
+        {"printer_id": bambu.id, "printer_name": "Test Bambu", "destination_label": "AMS 0 · slot 2", "source": "printbuddy"},
+        {"printer_id": u1.id, "printer_name": "Test U1", "destination_label": "E0", "source": "firmware_mirror"},
+    ]
+    db_session.add_all([
+        SpoolmanSlotAssignment(printer_id=bambu.id, ams_id=0, tray_id=1, spoolman_spool_id=42),
+        SpoolmanNativeSlot(printer_id=u1.id, ams_id=0, tray_id=0, spool_id=42),
+        SpoolmanNativeSlot(printer_id=u1.id, ams_id=0, tray_id=2, spool_id=43),
+    ])
+    await db_session.commit()
+
+    # An unloaded or offline toolhead can retain the binding. Lookup has no
+    # dependency on a current presence report or a live printer connection.
+    with (
+        patch("backend.app.api.routes.spoolman_inventory.read_printer_status", side_effect=AssertionError("unexpected poll")),
+        patch("backend.app.api.routes.spoolman_inventory.read_all_printer_statuses", side_effect=AssertionError("unexpected poll")),
+    ):
+        response = await async_client.get("/api/v1/spoolman/inventory/spools/42")
+    assert response.status_code == 200
+    assert response.json()["assignments"] == expected
+
+    with patch("backend.app.api.routes.spoolman_inventory.read_all_printer_statuses", return_value={}):
+        response = await async_client.get("/api/v1/spoolman/inventory/slot-assignments/all")
+    assert response.status_code == 200
+    assert [row["printer_id"] for row in response.json()] == [expected[0]["printer_id"]]

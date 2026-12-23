@@ -790,7 +790,7 @@ export function PrintFarmMonitorPage() {
         <p className={`mt-1 text-xs ${theme.muted}`}>Refreshes every {refreshSeconds}s · {version?.display_version ?? version?.version ? `v${version?.display_version ?? version?.version}` : 'PrintBuddy'}</p>
 
         {detailPrinter && <CompactPrinterDetail item={detailPrinter} filaments={compactFilaments.get(detailPrinter.printer.id) ?? []} theme={theme} onClose={() => setDetailPrinterId(null)} />}
-        {scanOpen && <SpoolmanScanDialog onClose={() => setScanOpen(false)} assignments={spoolmanSlotAssignments} />}
+        {scanOpen && <SpoolmanScanDialog onClose={() => setScanOpen(false)} />}
         {secondaryPanel && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2" role="presentation" onClick={() => setSecondaryPanel(null)}>
           <div role="dialog" aria-modal="true" aria-label={secondaryPanel === 'alerts' ? 'Farm alerts' : secondaryPanel === 'projects' ? 'Active projects' : 'Recent activity'} className={`max-h-[95vh] w-full max-w-2xl overflow-y-auto rounded-xl border p-3 ${theme.page}`} onClick={(event) => event.stopPropagation()}>
             <div className="mb-2 flex justify-end"><button type="button" autoFocus onClick={() => setSecondaryPanel(null)} className={`min-h-11 rounded-lg border px-4 ${theme.panelSoft}`}>Close</button></div>
@@ -882,7 +882,7 @@ export function PrintFarmMonitorPage() {
           <div className="flex flex-wrap items-center gap-6"><span className="flex items-center gap-2"><Server className="h-5 w-5" /> Printbuddy&nbsp; {version?.display_version ?? version?.version ? `v${version?.display_version ?? version?.version}` : ''}</span><span>{now.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })} • {formatClock(now)}</span></div>
         </footer>
       </div>
-      {scanOpen && <SpoolmanScanDialog onClose={() => setScanOpen(false)} assignments={spoolmanSlotAssignments} />}
+      {scanOpen && <SpoolmanScanDialog onClose={() => setScanOpen(false)} />}
     </main>
   );
 }

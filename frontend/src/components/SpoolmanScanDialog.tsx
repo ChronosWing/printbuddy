@@ -6,15 +6,7 @@ import { ApiError, api, type InventorySpool } from '../api/client';
 import { parseSpoolmanSpoolId } from '../utils/spoolmanScan';
 import { FilamentSpoolGraphic } from './FilamentSpoolGraphic';
 
-type Assignment = { printer_name: string | null; ams_label: string | null; ams_id: number; tray_id: number; spoolman_spool_id: number };
-
-export function SpoolmanScanDialog({ onClose, assignments }: { onClose: () => void; assignments?: Assignment[] }) {
-  const { data: fetchedAssignments = [], isError: assignmentsUnavailable } = useQuery({
-    queryKey: ['spoolman-slot-assignments', 'scan'],
-    queryFn: () => api.getSpoolmanSlotAssignments(),
-    enabled: assignments === undefined,
-    retry: false,
-  });
+export function SpoolmanScanDialog({ onClose }: { onClose: () => void }) {
   const [payload, setPayload] = useState('');
   const [manualId, setManualId] = useState('');
   const [spool, setSpool] = useState<InventorySpool | null>(null);
@@ -81,7 +73,7 @@ export function SpoolmanScanDialog({ onClose, assignments }: { onClose: () => vo
   const remaining = spool && spool.spoolman_remaining_known !== false ? Math.max(0, spool.label_weight - spool.weight_used) : null;
   const percent = spool && spool.spoolman_nominal_weight_known !== false && spool.label_weight > 0 && remaining !== null ? Math.round(remaining / spool.label_weight * 100) : null;
   const colors = spool ? [spool.rgba, ...(spool.extra_colors?.split(',') ?? [])].filter((color): color is string => Boolean(color && /^[#]?[a-f\d]{6}([a-f\d]{2})?$/i.test(color))) : [];
-  const matching = spool ? (assignments ?? fetchedAssignments).filter((assignment) => assignment.spoolman_spool_id === spool.id) : [];
+  const assignments = spool?.assignments;
   const selectedPrinter = preview?.printers.find((printer) => printer.printer_id === printerId);
   const selectedSlot = selectedPrinter?.slots.find((slot) => `${slot.ams_id}:${slot.tray_id}` === slotKey);
   const { data: existingSpool } = useQuery({ queryKey: ['spoolman-spool', selectedSlot?.current_spool_id], queryFn: () => api.getSpoolmanInventorySpool(selectedSlot!.current_spool_id!), enabled: assignOpen && Boolean(selectedSlot?.current_spool_id), retry: false });
@@ -111,7 +103,21 @@ export function SpoolmanScanDialog({ onClose, assignments }: { onClose: () => vo
           <div className="min-w-0 flex-1"><p className="text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">{spool.brand || 'Manufacturer unavailable'} · physical spool #{spool.id}</p><h3 className="truncate text-lg font-bold" title={spool.slicer_filament_name || spool.subtype || undefined}>{spool.slicer_filament_name || spool.subtype || 'Filament name unavailable'}</h3><p className="truncate text-sm text-bambu-gray-light">{[spool.material, spool.color_name].filter(Boolean).join(' · ') || 'Material unavailable'}</p>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs"><span>{remaining === null ? 'Weight unavailable' : `${Math.round(remaining)} g remaining`}</span><span>{percent === null ? 'Percentage unavailable' : `${percent}% remaining`}</span><span>Location: {spool.storage_location || 'Unassigned'}</span></div>
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/15" role="progressbar" aria-label="Filament remaining" aria-valuenow={percent ?? undefined} aria-valuemin={0} aria-valuemax={100}><div className="h-full rounded-full bg-blue-400" style={{ width: `${Math.max(0, Math.min(100, percent ?? 0))}%` }} /></div>
-            {!assignOpen && <p className="mt-2 truncate text-xs text-bambu-gray-light">{matching.length ? matching.map((assignment) => `${assignment.printer_name || 'Printer'} · ${assignment.ams_label || `Unit ${assignment.ams_id}`} slot ${assignment.tray_id}`).join(', ') : assignmentsUnavailable ? 'Assignments unavailable' : 'No known assignment'}</p>}
+            {!assignOpen && (
+              <div className="mt-2 text-xs text-bambu-gray-light">
+                {assignments?.length ? (
+                  <ul aria-label="Spool assignments" className="space-y-1">
+                    {assignments.map((assignment) => (
+                      <li key={`${assignment.source}:${assignment.printer_id}:${assignment.destination_label}`}>
+                        {assignment.printer_name} · {assignment.destination_label} · {assignment.source === 'firmware_mirror'
+                          ? 'Firmware-reported assignment · filament presence unknown'
+                          : 'PrintBuddy assignment'}
+                      </li>
+                    ))}
+                  </ul>
+                ) : assignments ? 'No known assignment' : 'Assignments unavailable'}
+              </div>
+            )}
           </div>
         </article>}
         {spool && assignOpen && <div className="mt-3 flex justify-between gap-2"><button type="button" onClick={() => setAssignOpen(false)} className="min-h-11 rounded-lg border border-bambu-dark-tertiary px-3">Back to lookup</button>{!assignmentResult && <button type="button" onClick={() => { setSlotKey(''); setAcknowledged(false); void refreshPreview(); }} className="min-h-11 rounded-lg border border-bambu-dark-tertiary px-3">Refresh destinations</button>}</div>}

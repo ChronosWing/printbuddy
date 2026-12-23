@@ -151,6 +151,23 @@ correlated watchdog or Spoolman errors appeared in that window. See
 A healthy baseline does not exclude longer stalls during reconnect or live
 inventory activity.
 
+## Scanner omitted retained U1 assignments
+
+Physical validation on production 6eac7906 showed an unloaded toolhead and
+a loaded toolhead with valid physical spool IDs in Farm Monitor. Both IDs
+were present in the native mirror. The scanner displayed “No known
+assignment” because the single-spool response had no binding data and the
+separate assignment list covers PrintBuddy-managed rows only.
+
+The correction adds stored assignment details to the single-spool response
+and keeps the existing assignment-list endpoint unchanged. A firmware mirror
+entry reports a retained assignment even when no filament is loaded. It
+does not establish current physical presence. Preview and confirmation
+continue to use live occupancy. Confirmation now rejects reuse on another
+toolhead of the same U1 using its complete firmware report, even when the
+mirror has not caught up. Cross-printer protection and same-slot no-op
+behavior remain intact. The correction is pending live validation.
+
 ## Development reproduction and open questions
 
 The following independent checks remain pending.

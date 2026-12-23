@@ -96,5 +96,19 @@ five-minute stability window. Probe locally every 30–60 seconds with a
 10 seconds as degraded. Fail on two consecutive HTTP failures or Docker
 remaining unhealthy across two checks.
 
-**Hold release and cutover.** Preview and live hardware validation remain
-separate steps. No additional deployment was attempted for this correction.
+## Phase 6 scanner assignment lookup correction
+
+Production 6eac7906 completed its five-minute cutover stability window on
+2026-12-23. Physical validation found that the scanner omitted native U1
+assignments even when the firmware and the native mirror agreed. The
+single-spool inventory response now includes stored native and PrintBuddy
+bindings without polling printers. The shared scanner distinguishes binding
+source and leaves filament presence to the live printer display.
+
+Confirmation now rejects a spool already assigned to another toolhead in
+the same U1's complete status report. Same-slot no-op and cross-printer
+protection remain intact. The correction is pending preview and physical
+validation. See [known issues](KNOWN_ISSUES.md). Return to Inventory remains
+outside this change. Focused validation passed 24 backend and 23 frontend
+tests, TypeScript, Ruff, ESLint and diff checks. No production deployment
+was made for this correction.
