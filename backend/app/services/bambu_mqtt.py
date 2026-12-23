@@ -21,6 +21,8 @@ from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
 
+from backend.app.services.completion_guard import CompletionHold
+
 logger = logging.getLogger(__name__)
 
 # Paho's loop thread must always have a finite teardown window. A caller may
@@ -339,6 +341,7 @@ class BambuMQTTClient:
         on_bed_temp_update: Callable[[float], None] | None = None,
         on_drying_complete: Callable[[int], None] | None = None,
         on_print_running_observed: Callable[[dict], None] | None = None,
+        begin_completion: Callable[[], CompletionHold] | None = None,
     ):
         self.ip_address = ip_address
         self.serial_number = serial_number
@@ -373,6 +376,9 @@ class BambuMQTTClient:
         self._previous_gcode_file: str | None = None
         self._was_running: bool = False  # Track if we've seen RUNNING state for current print
         self._completion_triggered: bool = False  # Prevent duplicate completion triggers
+        # Blocks slot binding changes until this print's usage has been reported.
+        self.begin_completion = begin_completion
+        self._completion_hold: CompletionHold | None = None
         self._timelapse_during_print: bool = False  # Track if timelapse was active during this print
         self._last_valid_progress: float = 0.0  # Last non-zero progress (firmware resets on cancel)
         self._last_valid_layer_num: int = 0  # Last non-zero layer (firmware resets on cancel)
@@ -821,6 +827,27 @@ class BambuMQTTClient:
 
     def _process_message(self, payload: dict):
         """Process incoming MQTT message from printer."""
+        previous_state = self.state.state
+        try:
+            self._process_payload(payload)
+        except BaseException:
+            self._abort_completion_hold(previous_state)
+            raise
+
+    def _abort_completion_hold(self, previous_state: str):
+        """Undo a final state whose completion was never dispatched.
+
+        No further message is guaranteed after a processing error, so the hold
+        cannot wait for one. A later report takes a new hold before the state
+        is visible again. A dispatched hold is no longer ours to release.
+        """
+        hold, self._completion_hold = self._completion_hold, None
+        if hold:
+            # Restore first, so nothing reads the final state once unheld.
+            self.state.state = previous_state
+            hold.abort()
+
+    def _process_payload(self, payload: dict):
         # Handle top-level AMS data (comes outside of "print" key)
         # Wrap in try/except to prevent breaking the MQTT connection
         if "ams" in payload:
@@ -879,6 +906,8 @@ class BambuMQTTClient:
 
         if "print" in payload:
             print_data = payload["print"]
+            # Before anything from this message is visible or dispatched.
+            self._hold_for_completion(print_data)
 
             # Check if xcam is nested inside print data
             if "xcam" in print_data:
@@ -1971,8 +2000,31 @@ class BambuMQTTClient:
                 # may lack fields like 'remain' that the merged state preserves
                 self.on_ams_change(merged_ams)
 
+    def _hold_for_completion(self, data: dict):
+        """Take the completion hold before a print's final state can be observed.
+
+        Covers every case that can dispatch completion in ``_update_state``,
+        which releases the hold again if it dispatches nothing.
+        """
+        if (
+            self._completion_hold
+            or not self.begin_completion
+            or not self.on_print_complete
+            or self._completion_triggered
+            or data.get("gcode_state", self.state.state) not in ("FINISH", "FAILED", "IDLE")
+        ):
+            return
+        if self._was_running or self._previous_gcode_state in ("RUNNING", "PREPARE", "SLICING"):
+            self._completion_hold = self.begin_completion()
+
+    def _release_completion_hold(self):
+        hold, self._completion_hold = self._completion_hold, None
+        if hold:
+            hold.release()
+
     def _update_state(self, data: dict):
         """Update printer state from message data."""
+        self._hold_for_completion(data)
         _previous_state = self.state.state
 
         # Update state fields
@@ -3073,8 +3125,11 @@ class BambuMQTTClient:
                 if self.state.hms_errors
                 else []
             )
+            # The completion consumer now owns the release.
+            hold, self._completion_hold = self._completion_hold, None
             self.on_print_complete(
                 {
+                    **({"completion_hold": hold} if hold else {}),
                     "status": status,
                     "filename": self._previous_gcode_file or current_file,
                     "subtask_name": self.state.subtask_name,
@@ -3088,6 +3143,9 @@ class BambuMQTTClient:
                 }
             )
             self._captured_ams_mapping = None
+
+        # Nothing was dispatched for this state, so nothing else would release it.
+        self._release_completion_hold()
 
         self._previous_gcode_state = self.state.state
         if current_file:
@@ -3719,6 +3777,9 @@ class BambuMQTTClient:
             client.loop_stop()
             self._client = None
             self.state.connected = False
+        # The network thread has stopped, so a hold still here can no longer be
+        # dispatched. Dispatched holds belong to their completion callback.
+        self._release_completion_hold()
 
     def send_command(self, command: dict):
         """Send a command to the printer."""

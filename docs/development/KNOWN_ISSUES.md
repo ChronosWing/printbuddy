@@ -208,3 +208,49 @@ Bambu automatic AMS synchronization can already remove a mapping after an empty
 report. If that happens first, Return to Inventory reports the changed binding
 and declines to operate on it. For external holders that report no occupancy
 sensor value, physical removal depends on explicit operator confirmation.
+
+## Filament changes blocked after completed prints
+
+Production a6c952ba rejected assignment and Return to Inventory with "Printer
+is FINISH" for an unloaded U1 toolhead with a retained spool. Only IDLE was
+eligible. The correction allows IDLE and FINISH and keeps every other state
+blocked. It is pending live validation.
+
+For Bambu printers a finished state is visible before usage reporting runs, so
+the provider now holds slot bindings from before that state is published until
+reporting finishes. Held requests return "Finalizing the previous print's
+filament usage". The hold covers confirmed assignment and return, direct assign
+and unassign, manual and automatic AMS sync, and tag link and unlink. It has no
+timeout. It is kept in memory in one process.
+
+The hold does not cover these cases.
+
+- U1 native consumption is firmware-owned and takes no hold.
+- PrusaLink, Elegoo and Moonraker loaded-spool accounting takes no hold.
+- Switching inventory mode, cleanup of a binding to a deleted spool, general
+  spool edits, archive or delete, edits made directly in Spoolman and the
+  internal (non-Spoolman) inventory are not held.
+- A request already writing when a print both starts and finishes within that
+  write completes before usage is resolved and can affect which spool is used.
+- A completion that hangs keeps bindings blocked until PrintBuddy restarts.
+  A restart loses the unreported usage.
+- Tag link and unlink and sync-all are rejected while any printer's usage is
+  being reported, because a tag change can affect any printer.
+- The completion WebSocket broadcast has no application timeout. A stalled
+  client can delay usage reporting and keep the hold.
+- If MQTT message processing fails before completion is dispatched, the previous
+  state is restored and the hold released. That print's usage is not reported
+  unless a later report dispatches it.
+
+## Existing consumption tracking defects
+
+Found by source review while adding the completion hold. None is changed by it.
+
+- `report_usage` deletes and commits the `ActivePrintSpoolman` row before it
+  resolves spools and writes to Spoolman. A failure after the commit loses the
+  deduction. A missing row does not show that a deduction succeeded.
+- A failed Spoolman deduction is not retried.
+- Rows for prints whose completion never fires, such as after a restart once the
+  print has ended, are never reported or removed. No recovery sweep exists.
+- Usage reporting resolves some spools from current slot bindings, not from the
+  spool bound when the print started. Changes made during a print affect it.

@@ -44,6 +44,7 @@ from backend.app.models.user import User
 from backend.app.schemas.spool import SpoolKProfileBase
 from backend.app.schemas.spoolman import SpoolmanFilamentPatch, SpoolmanSlotAssignmentEnriched
 from backend.app.services.bambu_mqtt import BambuMQTTClient
+from backend.app.services.completion_guard import FINALIZING_MESSAGE, completion_guard, guard_binding_write
 from backend.app.services.printer_manager import printer_manager, read_all_printer_statuses, read_printer_status
 from backend.app.services.spoolman import (
     SpoolmanClient,
@@ -1068,6 +1069,7 @@ async def link_tag_to_spoolman_spool(
     data: SpoolTagLinkRequest,
     db: AsyncSession = Depends(get_db),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
+    _guard: None = Depends(guard_binding_write),
 ) -> dict:
     """Write an NFC tag UID or Bambu tray UUID into Spoolman's extra.tag for a spool.
 
@@ -1332,6 +1334,7 @@ async def _assign_spoolman_slot_impl(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
     *,
     include_sync_result: bool = False,
+    since: int | None = None,
 ) -> dict:
     """Assign a Spoolman spool to a printer AMS slot (stored in local DB only).
 
@@ -1377,42 +1380,43 @@ async def _assign_spoolman_slot_impl(
     # Spool confirmed in Spoolman — upsert into local slot-assignment table
     # assigned_at is intentionally not refreshed on re-assign (original timestamp preserved)
     printer_side_status = "unavailable"
-    try:
-        await db.execute(
-            text(
-                "INSERT INTO spoolman_slot_assignments"
-                " (printer_id, ams_id, tray_id, spoolman_spool_id)"
-                " VALUES (:printer_id, :ams_id, :tray_id, :spool_id)"
-                " ON CONFLICT(printer_id, ams_id, tray_id)"
-                " DO UPDATE SET spoolman_spool_id = excluded.spoolman_spool_id"
-            ),
-            {
-                "printer_id": body.printer_id,
-                "ams_id": body.ams_id,
-                "tray_id": body.tray_id,
-                "spool_id": body.spoolman_spool_id,
-            },
-        )
-        await db.commit()
-    except Exception as exc:
-        await db.rollback()
-        logger.error("Failed to persist slot assignment: %s", exc)
-        raise HTTPException(status_code=500, detail="Failed to save slot assignment") from exc
+    with completion_guard.writing(body.printer_id, since=since):
+        try:
+            await db.execute(
+                text(
+                    "INSERT INTO spoolman_slot_assignments"
+                    " (printer_id, ams_id, tray_id, spoolman_spool_id)"
+                    " VALUES (:printer_id, :ams_id, :tray_id, :spool_id)"
+                    " ON CONFLICT(printer_id, ams_id, tray_id)"
+                    " DO UPDATE SET spoolman_spool_id = excluded.spoolman_spool_id"
+                ),
+                {
+                    "printer_id": body.printer_id,
+                    "ams_id": body.ams_id,
+                    "tray_id": body.tray_id,
+                    "spool_id": body.spoolman_spool_id,
+                },
+            )
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.error("Failed to persist slot assignment: %s", exc)
+            raise HTTPException(status_code=500, detail="Failed to save slot assignment") from exc
 
-    await reconcile_spool_locations(db, client, {body.spoolman_spool_id, previous_spool_id or 0})
+        await reconcile_spool_locations(db, client, {body.spoolman_spool_id, previous_spool_id or 0})
 
-    # #1457: clear stale fallback-tag links on OTHER spools still bound to this
-    # slot. Without this, a non-RFID slot's deterministic fallback tag stays
-    # attached to the previous spool in Spoolman's extra.tag and re-surfaces in
-    # the hover card whenever the local slot assignment is removed.
-    if printer.serial_number:
-        await _clear_stale_slot_fallback_tag_links(
-            client,
-            printer_serial=printer.serial_number,
-            ams_id=body.ams_id,
-            tray_id=body.tray_id,
-            keep_spool_id=body.spoolman_spool_id,
-        )
+        # #1457: clear stale fallback-tag links on OTHER spools still bound to this
+        # slot. Without this, a non-RFID slot's deterministic fallback tag stays
+        # attached to the previous spool in Spoolman's extra.tag and re-surfaces in
+        # the hover card whenever the local slot assignment is removed.
+        if printer.serial_number:
+            await _clear_stale_slot_fallback_tag_links(
+                client,
+                printer_serial=printer.serial_number,
+                ams_id=body.ams_id,
+                tray_id=body.tray_id,
+                keep_spool_id=body.spoolman_spool_id,
+            )
 
     mapped = _map_spoolman_spool(spool)
 
@@ -1625,8 +1629,9 @@ async def assign_spoolman_slot(
     user: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ) -> dict:
     """Preserve the existing API while serializing writes to each destination."""
+    since = completion_guard.mark()
     async with _binding_write_lock(body.spoolman_spool_id, body.printer_id, body.ams_id, body.tray_id):
-        return await _assign_spoolman_slot_impl(body, db, user)
+        return await _assign_spoolman_slot_impl(body, db, user, since=since)
 
 
 class ConfirmedSpoolAssignment(BaseModel):
@@ -1639,6 +1644,18 @@ class ConfirmedSpoolAssignment(BaseModel):
     replacement_acknowledged: bool = False
 
 
+# Anything not listed as safe stays blocked, including states we do not know.
+_FILAMENT_SAFE_STATES = frozenset({"IDLE", "FINISH"})
+_BLOCKED_STATE_REASONS = {
+    "RUNNING": "A print is in progress. Wait for it to finish before changing filament.",
+    "PAUSE": "A print is paused. Finish or stop it before changing filament.",
+    "PREPARE": "The printer is preparing a print. Try again once it is idle.",
+    "SLICING": "The printer is preparing a print. Try again once it is idle.",
+    "FAILED": "The last print failed or was cancelled. Return the printer to idle before changing filament.",
+}
+_UNKNOWN_STATE_REASON = "The printer's status can't be confirmed as safe. Check the printer and try again."
+
+
 def _confirmed_slot(
     printer: Printer, state, client, ams_id: int, tray_id: int, local: dict, *,
     requested_spool_id: int | None = None, native_supported: bool | None = None,
@@ -1648,8 +1665,11 @@ def _confirmed_slot(
     physical_id = None
     if not state or not state.connected:
         reason = "Printer is disconnected or its status is stale"
-    elif state.state != "IDLE":
-        reason = f"Printer is {state.state or 'in an unknown state'}"
+    elif state.state not in _FILAMENT_SAFE_STATES:
+        reason = _BLOCKED_STATE_REASONS.get(state.state, _UNKNOWN_STATE_REASON)
+    elif completion_guard.is_active(printer.id):
+        # Checked after the state: the hold is taken before FINISH is published.
+        reason = FINALIZING_MESSAGE
     units = state.raw_data.get("ams") if state and isinstance(state.raw_data, dict) else None
     unit = next((u for u in units if isinstance(u, dict) and _safe_int(u.get("id"), -1) == ams_id), None) if isinstance(units, list) else None
     is_u1 = bool(unit and unit.get("module_type") == "snapmaker_u1")
@@ -1759,6 +1779,7 @@ async def confirm_spool_assignment(
     db: AsyncSession = Depends(get_db),
     user: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ) -> dict:
+    since = completion_guard.mark()
     client = await _get_client(db)
     async with _translate_spoolman_errors():
         spool = await client.get_spool(body.spoolman_spool_id)
@@ -1852,7 +1873,7 @@ async def confirm_spool_assignment(
             return {"outcome": "success" if location != "failed" and mirror_status == "saved" else "partial_success", "printer_side": "verified", "printbuddy": mirror_status, "location": location}
         try:
             _validate_spoolman_slot_shape(body.ams_id, body.tray_id)
-            legacy_result = await _assign_spoolman_slot_impl(SpoolSlotAssignmentRequest(spoolman_spool_id=body.spoolman_spool_id, printer_id=body.printer_id, ams_id=body.ams_id, tray_id=body.tray_id), db, user, include_sync_result=True)
+            legacy_result = await _assign_spoolman_slot_impl(SpoolSlotAssignmentRequest(spoolman_spool_id=body.spoolman_spool_id, printer_id=body.printer_id, ams_id=body.ams_id, tray_id=body.tray_id), db, user, include_sync_result=True, since=since)
         except HTTPException:
             raise
         except Exception as exc:
@@ -2004,6 +2025,7 @@ async def confirm_spool_return(
 ) -> dict:
     if not body.removal_acknowledged:
         raise HTTPException(409, "Confirm that you physically removed the spool")
+    since = completion_guard.mark()
     client = await _get_client(db)
     async with (
         _binding_write_lock(body.spoolman_spool_id, body.printer_id, body.ams_id, body.tray_id),
@@ -2035,18 +2057,19 @@ async def confirm_spool_return(
                 logger.exception("U1 return verified but native mirror update failed")
                 mirror = "pending"
         else:
-            removed = await db.execute(
-                delete(SpoolmanSlotAssignment).where(
-                    SpoolmanSlotAssignment.printer_id == body.printer_id,
-                    SpoolmanSlotAssignment.ams_id == body.ams_id,
-                    SpoolmanSlotAssignment.tray_id == body.tray_id,
-                    SpoolmanSlotAssignment.spoolman_spool_id == body.spoolman_spool_id,
+            with completion_guard.writing(body.printer_id, since=since):
+                removed = await db.execute(
+                    delete(SpoolmanSlotAssignment).where(
+                        SpoolmanSlotAssignment.printer_id == body.printer_id,
+                        SpoolmanSlotAssignment.ams_id == body.ams_id,
+                        SpoolmanSlotAssignment.tray_id == body.tray_id,
+                        SpoolmanSlotAssignment.spoolman_spool_id == body.spoolman_spool_id,
+                    )
                 )
-            )
-            if removed.rowcount != 1:
-                await db.rollback()
-                raise HTTPException(409, "Slot assignment changed; refresh the return preview")
-            await db.commit()
+                if removed.rowcount != 1:
+                    await db.rollback()
+                    raise HTTPException(409, "Slot assignment changed; refresh the return preview")
+                await db.commit()
 
         location = "disabled"
         if preview["location_enabled"]:
@@ -2070,6 +2093,7 @@ async def unassign_spoolman_slot(
 
     Location synchronization is best-effort for printers that opted in.
     """
+    since = completion_guard.mark()
     client = await _get_client(db)
 
     async with _confirmed_spool_locks.setdefault(spoolman_spool_id, asyncio.Lock()), AsyncExitStack() as stack:
@@ -2082,15 +2106,16 @@ async def unassign_spoolman_slot(
         ).all()
         for key in keys:
             await stack.enter_async_context(_confirmed_slot_locks.setdefault(tuple(key), asyncio.Lock()))
-        try:
-            await db.execute(
-                delete(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.spoolman_spool_id == spoolman_spool_id)
-            )
-            await db.commit()
-        except Exception as exc:
-            await db.rollback()
-            logger.error("Failed to delete slot assignment: %s", exc)
-            raise HTTPException(status_code=500, detail="Failed to remove slot assignment") from exc
+        with completion_guard.writing(*{key[0] for key in keys}, since=since):
+            try:
+                await db.execute(
+                    delete(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.spoolman_spool_id == spoolman_spool_id)
+                )
+                await db.commit()
+            except Exception as exc:
+                await db.rollback()
+                logger.error("Failed to delete slot assignment: %s", exc)
+                raise HTTPException(status_code=500, detail="Failed to remove slot assignment") from exc
 
         await reconcile_spool_locations(db, client, {spoolman_spool_id})
 

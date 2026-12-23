@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.printer import Printer
 from backend.app.services.bambu_mqtt import BambuMQTTClient, MQTTLogEntry, PrinterState, get_stage_name
+from backend.app.services.completion_guard import completion_guard
 from backend.app.services.printer_providers.factory import create_printer_client, normalize_provider
 from backend.app.services.printer_providers.moonraker import MoonrakerPrinterClient
 
@@ -398,6 +399,8 @@ class PrinterManager:
                     logging.getLogger(__name__).error(f"Exception in scheduled callback: {e}", exc_info=True)
 
             future.add_done_callback(handle_exception)
+            return future
+        return None
 
     async def connect_printer(self, printer: Printer) -> bool:
         """Connect to a printer."""
@@ -424,8 +427,19 @@ class PrinterManager:
                 self._schedule_async(self._on_print_start(printer_id, data))
 
         def on_print_complete(data: dict):
-            if self._on_print_complete:
-                self._schedule_async(self._on_print_complete(printer_id, data))
+            hold = data.get("completion_hold")
+            future = None
+            try:
+                if self._on_print_complete:
+                    future = self._schedule_async(self._on_print_complete(printer_id, data))
+            finally:
+                # The callback releases early; this covers errors, cancellation
+                # and a callback that could not be scheduled.
+                if hold:
+                    if future:
+                        future.add_done_callback(lambda _: hold.release())
+                    else:
+                        hold.release()
 
         def on_print_running_observed(data: dict):
             if self._on_print_running_observed:
@@ -462,6 +476,7 @@ class PrinterManager:
                 on_bed_temp_update=on_bed_temp_update,
                 on_drying_complete=on_drying_complete,
                 on_print_running_observed=on_print_running_observed,
+                begin_completion=lambda: completion_guard.hold(printer_id),
             )
         else:
             client = create_printer_client(

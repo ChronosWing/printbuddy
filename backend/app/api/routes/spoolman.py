@@ -21,6 +21,7 @@ from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.models.user import User
+from backend.app.services.completion_guard import guard_binding_write, guard_printer_binding_write
 from backend.app.services.printer_manager import printer_manager, read_printer_status
 from backend.app.services.spoolman import (
     SpoolmanClientError,
@@ -176,6 +177,7 @@ async def sync_printer_ams(
     printer_id: int,
     db: AsyncSession = Depends(get_db),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_UPDATE),
+    _guard: None = Depends(guard_printer_binding_write),
 ):
     """Sync AMS data from a specific printer to Spoolman."""
     # Check if Spoolman is enabled and connected
@@ -406,6 +408,7 @@ async def sync_printer_ams(
 async def sync_all_printers(
     db: AsyncSession = Depends(get_db),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_UPDATE),
+    _guard: None = Depends(guard_binding_write),
 ):
     """Sync AMS data from all connected printers to Spoolman."""
     # Check if Spoolman is enabled
@@ -790,6 +793,7 @@ async def link_spool(
     request: LinkSpoolRequest,
     db: AsyncSession = Depends(get_db),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_UPDATE),
+    _guard: None = Depends(guard_binding_write),
 ):
     """Link a Spoolman spool to an AMS tag by setting Spoolman extra.tag."""
     sm = await get_spoolman_settings(db)
@@ -1100,6 +1104,7 @@ async def unlink_spool(
     spool_id: int,
     db: AsyncSession = Depends(get_db),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_UPDATE),
+    _guard: None = Depends(guard_binding_write),
 ):
     """Unlink a Spoolman spool from AMS by clearing Spoolman extra.tag."""
     sm = await get_spoolman_settings(db)

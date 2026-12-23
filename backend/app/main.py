@@ -88,6 +88,7 @@ from backend.app.services.bambu_ftp import (
     with_ftp_retry,
 )
 from backend.app.services.bambu_mqtt import PrinterState
+from backend.app.services.completion_guard import completion_guard
 from backend.app.services.github_backup import github_backup_service
 from backend.app.services.homeassistant import homeassistant_service
 from backend.app.services.library_trash import library_trash_service
@@ -2410,7 +2411,7 @@ async def on_ams_change(printer_id: int, ams_data: list):
         logger.warning("RFID spool auto-assign failed: %s", e, exc_info=True)
 
     try:
-        async with async_session() as db:
+        async with completion_guard.writing_when_idle(printer_id), async_session() as db:
             from backend.app.api.routes.settings import get_setting
             from backend.app.models.printer import Printer
 
@@ -4209,6 +4210,8 @@ async def on_print_complete(printer_id: int, data: dict):
 
     logger = logging.getLogger(__name__)
     start_time = time.time()
+    # Set while slot binding changes are blocked for this print's usage report.
+    completion_hold = data.pop("completion_hold", None)
 
     def log_timing(section: str):
         elapsed = time.time() - start_time
@@ -4620,6 +4623,9 @@ async def on_print_complete(printer_id: int, data: dict):
     if not stored_ams_mapping and archive_id:
         stored_ams_mapping = _print_ams_mappings.pop(archive_id, None)
 
+    if completion_hold:
+        await completion_guard.wait_for_writers(printer_id)
+
     # Internal inventory: track AMS remain% deltas (skip if Spoolman handles usage)
     try:
         async with async_session() as db:
@@ -4709,6 +4715,10 @@ async def on_print_complete(printer_id: int, data: dict):
                     )
             except Exception as e:
                 logger.debug("[SPOOLMAN] Cleanup failed: %s", e)
+
+    # Usage reporting no longer reads slot bindings.
+    if completion_hold:
+        completion_hold.release()
 
     log_timing("Filament usage tracking")
 

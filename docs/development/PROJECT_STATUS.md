@@ -140,3 +140,11 @@ Visual review approved with a light-theme contrast correction for the scanner's
 lookup and assignment buttons. A compact detail regression test verifies that a
 loaded U1 toolhead blocks return until a refreshed preview reports it unloaded
 and the operator acknowledges physical removal.
+
+## Finished-print eligibility and completion hold pending review
+
+Implemented on feat/spoolman-location-sync from a6c952ba. Assignment and Return
+to Inventory allow IDLE and FINISH. Bambu slot bindings are held while usage for
+the previous print is reported. See [known issues](KNOWN_ISSUES.md#filament-changes-blocked-after-completed-prints)
+for coverage and limits. Validation used mocks and a disposable database. No
+printer, Spoolman or production contact was made. No migration is needed.
