@@ -672,7 +672,7 @@ export function FarmCommandCenterPage() {
       </div>
       {showAlerts && <AlertsDialog alerts={commandCenterAlerts} onClose={() => setShowAlerts(false)} />}
       {showGroups && <PrinterGroupsDialog printers={printers} groups={printerGroups} onSave={savePrinterGroups} onClose={() => setShowGroups(false)} />}
-      {scanOpen && <SpoolmanScanDialog onClose={() => setScanOpen(false)} />}
+      {scanOpen && <SpoolmanScanDialog lowStockThreshold={settings?.low_stock_threshold} onClose={() => setScanOpen(false)} />}
     </div>
   );
 }

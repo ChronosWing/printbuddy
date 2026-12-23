@@ -305,6 +305,14 @@ describe('PrintFarmMonitorPage', () => {
     expect(detail).toHaveTextContent('Empty');
     expect(detail).toHaveTextContent('Status uncertain');
     expect(detail).not.toHaveTextContent(/Stale ABS|Stale TPU/);
+    const loaded = screen.getByRole('progressbar', { name: 'E1 filament remaining' });
+    const retained = screen.getByRole('progressbar', { name: 'E2 filament remaining' });
+    expect(loaded).toHaveAttribute('aria-valuenow', '6');
+    expect(loaded.firstElementChild).toHaveClass('bg-amber-500');
+    expect(retained).toHaveAttribute('aria-valuenow', '3');
+    expect(retained.firstElementChild).toHaveClass('bg-slate-400');
+    expect(screen.queryByRole('progressbar', { name: 'E0 filament remaining' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { name: 'E3 filament remaining' })).not.toBeInTheDocument();
   });
 
   it('makes every printer reachable in compact TV mode without a fixed eight-printer limit', async () => {
@@ -346,7 +354,9 @@ describe('PrintFarmMonitorPage', () => {
         ...status, tray_now: 0, ams: [{ id: 0, name: 'AMS', tray: [
           { id: 0, tray_type: 'PLA', tray_color: '3377CC', remain: 72 },
           { id: 1, tray_type: 'PETG', tray_color: 'CC4433', remain: 10 },
-        ] }],
+          { id: 2, tray_type: 'ABS', remain: -1 },
+          { id: 3, tray_type: 'Stale PLA', state: 9, remain: 88 },
+        ] }], vt_tray: [{ id: 254, tray_type: 'PLA', remain: 0 }],
       } : status);
     }));
     render(<PrintFarmMonitorPage />);
@@ -358,6 +368,13 @@ describe('PrintFarmMonitorPage', () => {
     const detail = screen.getByRole('dialog', { name: 'Demo Bambu Lab P1S details' });
     expect(detail).toHaveTextContent('PLA');
     expect(detail).toHaveTextContent('PETG');
+    expect(screen.getByRole('progressbar', { name: 'AMS · 1 filament remaining' })).toHaveAttribute('aria-valuenow', '72');
+    expect(screen.getByRole('progressbar', { name: 'AMS · 2 filament remaining' })).toHaveAttribute('aria-valuenow', '10');
+    expect(screen.queryByRole('progressbar', { name: 'AMS · 3 filament remaining' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { name: 'AMS · 4 filament remaining' })).not.toBeInTheDocument();
+    const external = screen.getByRole('progressbar', { name: 'External spool filament remaining' });
+    expect(external).toHaveAttribute('aria-valuenow', '0');
+    expect(external.firstElementChild).toHaveStyle({ width: '0%' });
   });
 
   it('hides filament on an idle overview card but shows loaded slots in its detail', async () => {
@@ -373,6 +390,7 @@ describe('PrintFarmMonitorPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Details for Demo Anycubic Kobra 2' }));
     expect(screen.getByRole('dialog', { name: 'Demo Anycubic Kobra 2 details' })).toHaveTextContent('PLA');
     expect(screen.queryByRole('region', { name: 'Current print' })).not.toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'AMS Lite · 1 filament remaining' })).toHaveAttribute('aria-valuenow', '66');
   });
 
   it('switches layouts when the viewport becomes constrained and keeps all printers in large TV mode', async () => {

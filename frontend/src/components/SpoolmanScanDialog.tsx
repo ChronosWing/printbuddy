@@ -5,8 +5,9 @@ import { useQuery } from '@tanstack/react-query';
 import { ApiError, api, type InventorySpool } from '../api/client';
 import { parseSpoolmanSpoolId } from '../utils/spoolmanScan';
 import { FilamentSpoolGraphic } from './FilamentSpoolGraphic';
+import { RemainingFilamentBar } from './RemainingFilamentBar';
 
-export function SpoolmanScanDialog({ onClose }: { onClose: () => void }) {
+export function SpoolmanScanDialog({ onClose, lowStockThreshold = 20 }: { onClose: () => void; lowStockThreshold?: number }) {
   const [payload, setPayload] = useState('');
   const [manualId, setManualId] = useState('');
   const [spool, setSpool] = useState<InventorySpool | null>(null);
@@ -102,7 +103,7 @@ export function SpoolmanScanDialog({ onClose }: { onClose: () => void }) {
           <FilamentSpoolGraphic colors={colors} size={assignOpen ? 58 : 88} label={`Physical spool ${spool.id} filament reel`} />
           <div className="min-w-0 flex-1"><p className="text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">{spool.brand || 'Manufacturer unavailable'} · physical spool #{spool.id}</p><h3 className="truncate text-lg font-bold" title={spool.slicer_filament_name || spool.subtype || undefined}>{spool.slicer_filament_name || spool.subtype || 'Filament name unavailable'}</h3><p className="truncate text-sm text-bambu-gray-light">{[spool.material, spool.color_name].filter(Boolean).join(' · ') || 'Material unavailable'}</p>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs"><span>{remaining === null ? 'Weight unavailable' : `${Math.round(remaining)} g remaining`}</span><span>{percent === null ? 'Percentage unavailable' : `${percent}% remaining`}</span><span>Location: {spool.storage_location || 'Unassigned'}</span></div>
-            <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/15" role="progressbar" aria-label="Filament remaining" aria-valuenow={percent ?? undefined} aria-valuemin={0} aria-valuemax={100}><div className="h-full rounded-full bg-blue-400" style={{ width: `${Math.max(0, Math.min(100, percent ?? 0))}%` }} /></div>
+            <RemainingFilamentBar percent={percent} lowThreshold={spool.low_stock_threshold_pct ?? lowStockThreshold} />
             {!assignOpen && (
               <div className="mt-2 text-xs text-bambu-gray-light">
                 {assignments?.length ? (

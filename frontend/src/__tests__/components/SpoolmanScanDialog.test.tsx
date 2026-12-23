@@ -23,7 +23,9 @@ describe('Spoolman scan dialog', () => {
     expect(await screen.findByText('750 g remaining')).toBeInTheDocument();
     expect(screen.getByText('75% remaining')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Physical spool 123 filament reel' })).toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: 'Filament remaining' })).toHaveAttribute('aria-valuenow', '75');
+    const bar = screen.getByRole('progressbar', { name: 'Filament remaining' });
+    expect(bar).toHaveAttribute('aria-valuenow', '75');
+    expect(bar.firstElementChild).toHaveClass('bg-blue-400');
     expect(screen.getByText('Printer A · AMS 0 · slot 2 · PrintBuddy assignment')).toBeInTheDocument();
     expect(screen.getByText('Test U1 · E0 · Firmware-reported assignment · filament presence unknown')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Look up label' }));
@@ -52,6 +54,7 @@ describe('Spoolman scan dialog', () => {
     expect(await screen.findByText(/physical spool #123/i)).toBeInTheDocument();
     expect(screen.getAllByText(/unavailable/i).length).toBeGreaterThan(0);
     expect(screen.getByText('No known assignment')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { name: 'Filament remaining' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Scan another' }));
     fireEvent.change(screen.getByPlaceholderText('WEB+SPOOLMAN:S-123'), { target: { value: 'WEB+SPOOLMAN:S-999' } });
     fireEvent.click(screen.getByRole('button', { name: 'Look up label' }));
